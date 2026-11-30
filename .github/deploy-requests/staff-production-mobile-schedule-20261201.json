@@ -1,0 +1,7 @@
+{
+  "release_sha": "2df959782c7fba5af08a529d83b35c72de89b900",
+  "target_environment": "production",
+  "source_pull_request": 210,
+  "purpose": "User-requested mobile schedule date persistence, selected-day Add shift, and compact phone week tools",
+  "financial_data_changes_authorized": false
+}
