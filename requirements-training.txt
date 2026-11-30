@@ -1,0 +1,2 @@
+-r requirements-api.txt
+tzdata==2026.6

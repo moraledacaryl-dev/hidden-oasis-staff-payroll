@@ -31,6 +31,10 @@ ROLE_STAFF = "staff"
 
 
 def configured_db_path() -> Path:
+    if os.getenv("STAFF_PAYROLL_TRAINING") == "1":
+        from training.safety import practice_db
+        if practice_db.get() is not None:
+            return practice_db.get()
     return Path(os.getenv("STAFF_PAYROLL_DB_PATH", str(DB_PATH))).expanduser()
 
 

@@ -72,7 +72,7 @@ export function WorkspaceChrome({ role }: { role: RoleKey }) {
 
   return (
     <>
-      <header className={styles.topbar}>
+      <header className={styles.topbar} data-workspace-topbar>
         <div className={styles.topLeft}>
           <button className={styles.menuButton} type="button" aria-label="Open navigation" aria-expanded={menuOpen} aria-controls="workspace-navigation" onClick={() => document.documentElement.setAttribute("data-sidebar-mobile-open", "true")}>
             <Menu size={18} />
