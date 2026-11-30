@@ -24,3 +24,10 @@
   .phoneDateControls input { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--surface); }
   .phoneDateControls button { min-width: 0; width: 100%; min-height: 44px; white-space: normal; }
 }
+
+.secondaryActions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+@media screen and (max-width:720px) {
+  .secondaryActions { display: grid; grid-template-columns: minmax(0,1fr); }
+  .headingActions { grid-template-columns: minmax(0,1fr); }
+  .secondaryActions > * { min-width: 0; max-width: 100%; }
+}

@@ -11,6 +11,7 @@ import { ScheduleBoardClient } from "@/components/ScheduleBoardClient";
 import { ScheduleRiskPanel } from "@/components/ScheduleRiskPanel";
 import { SchedulePublishControl } from "@/components/SchedulePublishControl";
 import { ScheduleAddShiftButton } from "@/components/ScheduleAddShiftButton";
+import { ScheduleDayLink, ScheduleFilters } from "@/components/ScheduleFilters";
 import { apiBaseUrl as baseUrl, backendHeaders } from "@/lib/backend";
 import { addIsoDays, formatIsoDay, mondayOfWeek } from "@/lib/period";
 import type { ScheduleActual, ScheduleEmployee, ScheduleShift } from "@/lib/schedule-types";
@@ -146,32 +147,31 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
       <div className={`page ${styles.page}`}>
         <header className={styles.pageHeading}>
           <div><span className="eyebrow">Operations</span><h1>Weekly schedule</h1><p>Open an employee’s day to review shifts, leave, rest days, and actual attendance.</p></div>
-          <div className={styles.headingActions}><PrintButton label="Print / Save PDF" /><ScheduleCopyWeekForm currentWeekStart={week.week_start} previousWeekStart={previousWeekStart} /><ScheduleAddShiftButton /></div>
+          <div className={styles.headingActions}><ScheduleAddShiftButton /></div>
         </header>
 
-        <MobileSection title="Week summary" description="Staff coverage, gaps, and schedule changes"><section className={styles.kpiGrid}>
+        <MobileSection title="Week tools" description="Summary, filters, copying, and publishing"><section className={styles.kpiGrid}>
           <Kpi icon={<CalendarDays size={18} />} label="Week" value={weekLabel(week.week_start, week.week_end)} foot={`${week.week_start} to ${week.week_end}`} />
           <Kpi icon={<Users size={18} />} label="Scheduled staff" value={scheduledStaff} foot={`${approvedLeaveStaff} staff with recorded leave`} />
           <Kpi icon={<AlertTriangle size={18} />} label="Coverage gaps" value={coverageGaps} foot={coverageGaps ? "Unassigned shifts require staffing" : "No unassigned shifts"} badge={coverageGaps ? "Needs action" : "Clear"} warning={coverageGaps > 0} />
           <Kpi icon={<FileClock size={18} />} label="Schedule changes" value={plannedChanges} foot="Current planned rows" badge="Audited" />
-        </section></MobileSection>
+        </section>
 
         <section className={styles.controlsCard}>
+          <div className={styles.secondaryActions}><PrintButton label="Print / Save PDF" /><ScheduleCopyWeekForm currentWeekStart={week.week_start} previousWeekStart={previousWeekStart} /></div>
           <div className={styles.controlsHead}>
             <div><h2>Schedule controls</h2><p>Publishing makes shifts visible to staff. Later changes require a reason.</p></div>
             <div className={styles.weekNav}><Link className="button secondary" href={filterHref(selectedDepartment, selectedPosition, selectedEmployeeId, previousWeekStart)}>‹ Previous</Link><Link className="button secondary" href={filterHref(selectedDepartment, selectedPosition, selectedEmployeeId, mondayOfWeek())}>This week</Link><Link className="button secondary" href={filterHref(selectedDepartment, selectedPosition, selectedEmployeeId, addWeek(week.week_start, 1))}>Next ›</Link><div className={styles.publishInline}><SchedulePublishControl weekStart={week.week_start} /></div></div>
           </div>
           <div className={styles.legend}><span>Shift</span><span>Rest Day</span><span>Approved Leave</span><span>Open day</span></div>
           <div className={styles.dragHelp}><strong>Drag behavior:</strong><span>Drop a shift on another open or scheduled cell. Choose Move to transfer it or Copy to duplicate it. Rest Day and Leave cells reject direct drops.</span></div>
-          <details className={styles.filterDisclosure} open={selectedDepartment !== "all" || selectedPosition !== "all" || selectedEmployeeId !== "all"}>
-            <summary>Filter schedule</summary>
-            <form className={styles.dropdownFilters} method="get"><input name="week_start" type="hidden" value={week.week_start} /><label>Department<select name="department" defaultValue={selectedDepartment}><option value="all">All departments</option>{departments.map((dept) => <option key={dept} value={dept}>{dept}</option>)}</select></label><label>Position<select name="position" defaultValue={selectedPosition}><option value="all">All positions</option>{positions.map((pos) => <option key={pos} value={pos}>{pos}</option>)}</select></label><label>Employee<select name="employee_id" defaultValue={selectedEmployeeId}><option value="all">All employees</option>{employeeOptions.map((employee) => <option key={employee.id} value={String(employee.id)}>{employee.full_name}</option>)}</select></label><button className="button" type="submit">Apply</button>{(selectedDepartment !== "all" || selectedPosition !== "all" || selectedEmployeeId !== "all") ? <Link className="button ghost" href={`/schedule?week_start=${week.week_start}`}>Clear</Link> : null}</form>
-          </details>
+          <ScheduleFilters days={days} initialDay={selectedDay} departments={departments} positions={positions} employees={employeeOptions} department={selectedDepartment} position={selectedPosition} employeeId={selectedEmployeeId} />
         </section>
+        </MobileSection>
 
         <section className={styles.scheduleMatrix} id="schedule-grid"><div className={styles.boardScroll}><ScheduleBoardClient days={days} shifts={filteredItems} employees={boardEmployees} canEdit initialDay={selectedDay} /></div></section>
 
-        {selectedEmployee ? <section className="card"><div className="panel-title"><h2>{selectedEmployee.full_name}</h2><Link className="primary-link" href={filterHref(selectedDepartment, selectedPosition, "all")}>Clear employee</Link></div><div className="table-wrap"><table className={styles.employeeScheduleTable}><thead><tr><th>Day</th><th>Scheduled</th><th>Actual</th><th>Hours</th><th>Notes</th></tr></thead><tbody>{selectedEmployeeRows.map(({ day, shifts }) => <tr key={day}><td><strong>{formatIsoDay(day)}</strong><br /><span className="muted">{day}</span></td><td>{shifts.length ? shifts.map((shift) => <div className={styles.quickShift} key={shift.id}><strong>{shift.start_time}–{shift.end_time}{shift.is_overnight ? " +1" : ""}</strong><span>{shift.position}</span></div>) : <span className="muted">Rest Day / No Shift</span>}</td><td>{shifts.length ? shifts.map((shift) => <div className={styles.quickShift} key={shift.id}><strong>{actualText(shift)}</strong><span>{shift.actual_status || (shift.actual_source === "legacy_schedule" ? "Approved · legacy" : "No actual yet")}</span></div>) : <span className="muted">—</span>}</td><td>{shifts.length ? `${numberText(shifts.reduce((sum, shift) => sum + Number(shift.planned_paid_hours || 0), 0))} hrs scheduled` : "—"}</td><td>{uniqueText(shifts.map((shift) => shift.actual_notes || shift.notes)) || "—"}</td></tr>)}</tbody></table></div></section> : null}
+        {selectedEmployee ? <section className="card"><div className="panel-title"><h2>{selectedEmployee.full_name}</h2><ScheduleDayLink className="primary-link" href={filterHref(selectedDepartment, selectedPosition, "all")}>Clear employee</ScheduleDayLink></div><div className="table-wrap"><table className={styles.employeeScheduleTable}><thead><tr><th>Day</th><th>Scheduled</th><th>Actual</th><th>Hours</th><th>Notes</th></tr></thead><tbody>{selectedEmployeeRows.map(({ day, shifts }) => <tr key={day}><td><strong>{formatIsoDay(day)}</strong><br /><span className="muted">{day}</span></td><td>{shifts.length ? shifts.map((shift) => <div className={styles.quickShift} key={shift.id}><strong>{shift.start_time}–{shift.end_time}{shift.is_overnight ? " +1" : ""}</strong><span>{shift.position}</span></div>) : <span className="muted">Rest Day / No Shift</span>}</td><td>{shifts.length ? shifts.map((shift) => <div className={styles.quickShift} key={shift.id}><strong>{actualText(shift)}</strong><span>{shift.actual_status || (shift.actual_source === "legacy_schedule" ? "Approved · legacy" : "No actual yet")}</span></div>) : <span className="muted">—</span>}</td><td>{shifts.length ? `${numberText(shifts.reduce((sum, shift) => sum + Number(shift.planned_paid_hours || 0), 0))} hrs scheduled` : "—"}</td><td>{uniqueText(shifts.map((shift) => shift.actual_notes || shift.notes)) || "—"}</td></tr>)}</tbody></table></div></section> : null}
 
         <section className={styles.riskSection}><ScheduleRiskPanel days={days} shifts={filteredItems} employees={employees} /></section>
         <div className={styles.planNotice}><AlertTriangle size={18} /><div><strong>Planned state and actual attendance remain separate</strong><p>Shift, Rest Day, and Leave define the plan. Actual time comes from upload or manual correction, and the backend derives lateness, early out, partial attendance, overtime, missing punches, or absence.</p></div></div>
