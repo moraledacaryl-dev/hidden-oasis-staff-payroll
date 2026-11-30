@@ -1,13 +1,14 @@
 "use client";
 
 import { AlertTriangle, CheckCircle2, Copy as CopyIcon, MoveRight, StickyNote } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { copyScheduledShift, moveScheduledShift } from "@/app/schedule/actions";
 import { ConfirmActionModal } from "@/components/ConfirmActionModal";
 import { AppModal } from "@/components/AppSurface";
 import { ScheduleDayEditorModal, type ScheduleDayBundle } from "@/components/ScheduleDayEditorModal";
-import { addIsoDays, formatIsoDay, mondayOfWeek, todayInManilaIso } from "@/lib/period";
+import { addIsoDays, formatIsoDay } from "@/lib/period";
+import { scheduleDayForWeek, scheduleDayHref } from "@/lib/schedule-navigation";
 import type { ScheduleEmployee, ScheduleLeaveStatus, ScheduleRestDay, ScheduleShift } from "@/lib/schedule-types";
 import styles from "@/app/schedule/page.module.css";
 import restStyles from "./ScheduleRestDay.module.css";
@@ -33,9 +34,9 @@ function overlaps(a: { start: Date; end: Date }, b: { start: Date; end: Date }) 
 
 export function ScheduleBoardClient({ days, shifts, employees, canEdit, initialDay }: Props) {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const matrixRef = useRef<HTMLDivElement | null>(null);
-  const [phoneDay, setPhoneDay] = useState(initialDay && days.includes(initialDay) ? initialDay : days.includes(todayInManilaIso()) ? todayInManilaIso() : days[0]);
-  const selectedPhoneDay = days.includes(phoneDay) ? phoneDay : days[0];
+  const selectedPhoneDay = scheduleDayForWeek(days, searchParams.get("day"), initialDay);
   const [localShifts, setLocalShifts] = useState(shifts);
   const [dragId, setDragId] = useState<number | null>(null);
   const [selectedShiftId, setSelectedShiftId] = useState<number | null>(null);
@@ -50,26 +51,29 @@ export function ScheduleBoardClient({ days, shifts, employees, canEdit, initialD
   const [isPending, startTransition] = useTransition();
 
   useEffect(() => setLocalShifts(shifts), [shifts]);
-  useEffect(() => {
-    setPhoneDay(initialDay && days.includes(initialDay) ? initialDay : days.includes(todayInManilaIso()) ? todayInManilaIso() : days[0]);
-  }, [days, initialDay]);
-
   function choosePhoneDay(nextDay: string) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDay)) return;
+    const href = scheduleDayHref(searchParams.toString(), nextDay);
     if (days.includes(nextDay)) {
-      setPhoneDay(nextDay);
+      // Next.js synchronizes useSearchParams with native history updates. Keep
+      // the chosen day through saves/reloads without re-fetching the same week.
+      window.history.replaceState(null, "", href);
       return;
     }
     // Preserve employee/department/position filters while crossing week boundaries.
-    const params = new URLSearchParams(window.location.search);
-    params.set("week_start", mondayOfWeek(nextDay));
-    params.set("day", nextDay);
-    router.push(`/schedule?${params.toString()}#schedule-grid`);
+    router.push(href);
   }
   const loadDayStates = useCallback(() => { if (!days[0]) return Promise.resolve(); return Promise.all([fetch(`/api/schedule/rest-days?week_start=${encodeURIComponent(days[0])}`, { cache: "no-store" }).then((response) => response.json()), fetch(`/api/schedule/leave-statuses?week_start=${encodeURIComponent(days[0])}`, { cache: "no-store" }).then((response) => response.json())]).then(([restData, leaveData]) => { setRestDays(restData.ok ? restData.items || [] : []); setLeaveStatuses(leaveData.ok ? leaveData.items || [] : []); }).catch(() => { setRestDays([]); setLeaveStatuses([]); }); }, [days]);
   useEffect(() => { void loadDayStates(); }, [loadDayStates]);
   useEffect(() => { if (!dropPrompt) return; function closeOnEscape(event: KeyboardEvent) { if (event.key === "Escape") setDropPrompt(null); } document.addEventListener("keydown", closeOnEscape); return () => document.removeEventListener("keydown", closeOnEscape); }, [dropPrompt]);
-  useEffect(() => { function openGlobalAdd() { if (days[0]) setEditor({ day: days[0], shift: null, employeeId: null, initialTab: "scheduled" }); } window.addEventListener("schedule:add-shift", openGlobalAdd); return () => window.removeEventListener("schedule:add-shift", openGlobalAdd); }, [days]);
+  useEffect(() => {
+    function openGlobalAdd() {
+      const day = window.matchMedia("(max-width: 720px)").matches ? selectedPhoneDay : days[0];
+      if (day) setEditor({ day, shift: null, employeeId: null, initialTab: "scheduled" });
+    }
+    window.addEventListener("schedule:add-shift", openGlobalAdd);
+    return () => window.removeEventListener("schedule:add-shift", openGlobalAdd);
+  }, [days, selectedPhoneDay]);
 
   useEffect(() => {
     const matrix = matrixRef.current;

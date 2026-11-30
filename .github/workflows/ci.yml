@@ -48,6 +48,9 @@ jobs:
       - name: Test spreadsheet export safety
         run: npm run test:security
         working-directory: apps/web
+      - name: Test mobile schedule navigation
+        run: npm run test:schedule
+        working-directory: apps/web
       - name: Run frontend lint
         working-directory: apps/web
         run: |
