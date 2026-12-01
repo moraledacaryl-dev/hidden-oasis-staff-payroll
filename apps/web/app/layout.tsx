@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { SidebarScrollMemory } from "@/components/SidebarScrollMemory";
 import { ViewportScrollRecovery } from "@/components/ViewportScrollRecovery";
+import { StaffTrainingCoach } from "@/components/StaffTrainingCoach";
+import "./training.css";
 import "./globals.css";
 import "./cash-advance-editor.css";
 import "./auth.css";
@@ -28,14 +30,14 @@ import "./mobile-refinement.css";
 import "./staff-identity.css";
 
 export const metadata: Metadata = {
-  title: "Hidden Oasis Staff Payroll",
+  title: process.env.NEXT_PUBLIC_STAFF_TRAINING === "1" ? "Hidden Oasis Staff Training" : "Hidden Oasis Staff Payroll",
   description: "Hidden Oasis staff and payroll system.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en">
-      <body><SidebarScrollMemory /><ViewportScrollRecovery />{children}</body>
+      <body className={process.env.NEXT_PUBLIC_STAFF_TRAINING === "1" ? "staff-training" : undefined}><SidebarScrollMemory /><ViewportScrollRecovery />{process.env.NEXT_PUBLIC_STAFF_TRAINING === "1" ? <StaffTrainingCoach /> : null}{children}</body>
     </html>
   );
 }
