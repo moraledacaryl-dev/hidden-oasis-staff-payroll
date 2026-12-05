@@ -8,7 +8,7 @@ final class Runtime: ObservableObject {
     @Published var starting = false
     private var process: Process?
     private var generation = UUID()
-    let url = URL(string: "http://127.0.0.1:3430/training")!
+    let url = URL(string: "http://127.0.0.1:3440/training")!
     var data: URL {
         if let override = ProcessInfo.processInfo.environment["STAFF_TRAINING_DATA"] { return URL(fileURLWithPath: override) }
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/HiddenOasis/StaffTraining")
@@ -37,7 +37,7 @@ final class Runtime: ObservableObject {
                 for _ in 0..<90 {
                     if !p.isRunning { break }
                     let gate = DispatchSemaphore(value: 0)
-                    var request = URLRequest(url: URL(string: "http://127.0.0.1:3430/api/training/catalogue")!)
+                    var request = URLRequest(url: URL(string: "http://127.0.0.1:3440/api/training/catalogue")!)
                     request.timeoutInterval = 2
                     URLSession.shared.dataTask(with: request) { bytes, response, _ in
                         defer { gate.signal() }

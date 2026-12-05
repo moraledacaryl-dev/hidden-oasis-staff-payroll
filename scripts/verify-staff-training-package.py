@@ -22,8 +22,8 @@ runtime = args.runtime.resolve()
 browser = build_opener(HTTPCookieProcessor(CookieJar()))
 
 def request(action, body=None):
-    url = "http://127.0.0.1:3430" + action
-    req = Request(url, data=None if body is None else json.dumps(body).encode(), headers={"Content-Type": "application/json", "Origin": "http://127.0.0.1:3430"})
+    url = "http://127.0.0.1:3440" + action
+    req = Request(url, data=None if body is None else json.dumps(body).encode(), headers={"Content-Type": "application/json", "Origin": "http://127.0.0.1:3440"})
     with browser.open(req, timeout=20) as response:
         data = response.read()
         return json.loads(data) if "json" in response.headers.get("Content-Type", "") else data.decode()
@@ -48,7 +48,7 @@ def stop(child):
     except subprocess.TimeoutExpired: child.kill(); child.wait()
     for _ in range(80):
         active = False
-        for port in (3430, 8430):
+        for port in (3440, 8440):
             with socket.socket() as probe:
                 probe.settimeout(.2)
                 active |= probe.connect_ex(("127.0.0.1", port)) == 0

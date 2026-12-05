@@ -18,6 +18,7 @@ export function StaffTrainingCoach() {
   const [saved, setSaved] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmRestart, setConfirmRestart] = useState(false);
+  const [guideStep, setGuideStep] = useState(0);
   const toggle = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (home) return;
@@ -25,6 +26,7 @@ export function StaffTrainingCoach() {
     void trainingRequest<TrainingExercise>("current").then(data => {
       if (!live) return;
       setExercise(data); setNote(data.draft.note); setAnswer(data.draft.answer);
+      try { const savedStep = Number(localStorage.getItem(`staff-training-guide:${data.exercise_id}`)); setGuideStep(Number.isSafeInteger(savedStep) && savedStep >= 0 ? Math.min(savedStep, Math.max(0, data.lesson.steps.length - 1)) : 0); } catch { setGuideStep(0); }
       setAssisted(Boolean(data.draft.assisted)); setChecks(data.last_attempt?.checks || []);
       setOpen(sessionStorage.getItem("staff-training-coach-open") === "1");
     }).catch(e => { if (live) setMessage(e.message); });
@@ -45,6 +47,12 @@ export function StaffTrainingCoach() {
   function show(value: boolean) {
     setOpen(value); sessionStorage.setItem("staff-training-coach-open", value ? "1" : "0");
     if (!value) toggle.current?.focus();
+  }
+  function moveStep(value: number) {
+    if (!exercise) return;
+    const next = Math.max(0, Math.min(value, exercise.lesson.steps.length - 1));
+    setGuideStep(next);
+    try { localStorage.setItem(`staff-training-guide:${exercise.exercise_id}`, String(next)); } catch { /* The lesson remains usable if browser storage is unavailable. */ }
   }
   async function check() {
     if (!exercise) return;
@@ -72,10 +80,10 @@ export function StaffTrainingCoach() {
         {exercise ? <><span className="tr-small">{exercise.learner.name} · Case {exercise.generation}</span><h2>{exercise.lesson.title}</h2><p className="tr-assignment">{exercise.lesson.brief}</p>
           <p className="tr-small">Practice account: {exercise.lesson.role === "staff" ? "Mara Santos" : `Training ${exercise.lesson.role === "supervisor" ? "Manager" : exercise.lesson.role === "payroll" ? "Payroll" : "Owner"}`}</p>
           {exercise.lesson.reminder ? <p className="tr-reminder">{exercise.lesson.reminder}</p> : null}
-          {exercise.lesson.steps.length ? <details><summary>Show the steps</summary><ol>{exercise.lesson.steps.map(step => <li key={step}>{step}</li>)}</ol></details> : <p className="tr-reminder">Do this task without guided steps. If you need help, record that below and use a fresh case for your next independent attempt.</p>}
+          {exercise.lesson.steps.length ? <section className="tr-step-guide" aria-label="Guided steps"><span className="tr-eyebrow">Step {guideStep + 1} of {exercise.lesson.steps.length}</span><p>{exercise.lesson.steps[guideStep]}</p><div><button type="button" className="tr-secondary" disabled={guideStep === 0} onClick={() => moveStep(guideStep - 1)}>Back</button><button type="button" className="tr-secondary" disabled={guideStep === exercise.lesson.steps.length - 1} onClick={() => moveStep(guideStep + 1)}>Next step</button></div><details><summary>Show all steps</summary><ol>{exercise.lesson.steps.map(step => <li key={step}>{step}</li>)}</ol></details><p className="tr-small">The steps guide your practice. Check my saved work verifies the records you save.</p></section> : <p className="tr-reminder">Do this task without guided steps. If you need help, record that below and use a fresh case for your next independent attempt.</p>}
           <a className="tr-text-link" href={exercise.lesson.route}>Open assigned screen →</a>
           {exercise.lesson.question ? <fieldset className="tr-question"><legend>{exercise.lesson.question.prompt}</legend>{exercise.lesson.question.options.map((option, i) => <label key={option}><input type="radio" name="training-answer" checked={answer === i} onChange={() => { setAnswer(i); setChecks([]); }} />{option}</label>)}</fieldset> : null}
-          <label className="tr-note">Your note for the trainer<textarea value={note} maxLength={2000} rows={3} onChange={e => setNote(e.target.value)} placeholder="What did you check? Where did you need help?" /></label>
+          <details className="tr-trainer-note"><summary>Leave a note for your trainer</summary><label className="tr-note">Your note for the trainer<textarea value={note} maxLength={2000} rows={3} onChange={e => setNote(e.target.value)} placeholder="What did you check? Where did you need help?" /></label></details>
           <label className="tr-help-check"><input type="checkbox" checked={assisted} onChange={e => setAssisted(assisted || e.target.checked)} />{assisted ? "Help recorded for this case. Use a fresh case for an independent attempt." : "I used help from a person or another guide"}</label>
           <span className="tr-save-state" role="status">{saved}</span>
           <button className="tr-primary" type="button" disabled={busy} onClick={() => void check()}>{busy ? "Checking…" : exercise.lesson.question ? "Check my answer" : "Check my saved work"}<CheckCircle2 size={17} /></button>

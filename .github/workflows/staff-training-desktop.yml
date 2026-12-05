@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - 'training/**'
+      - 'apps/web/components/StaffTraining*.tsx'
+      - 'apps/web/app/training.css'
+      - 'apps/web/lib/backend.ts'
       - 'scripts/*staff-training*'
       - 'scripts/staff_training_node.py'
       - 'deployment/staff-training/**'
