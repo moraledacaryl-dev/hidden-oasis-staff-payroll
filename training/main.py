@@ -97,6 +97,22 @@ def logout(x_training_profile: str | None = Header(default=None)):
     return {"ok": True}
 
 
+class RestartCourse(BaseModel):
+    confirmation: str = Field(pattern=r"^RESTART$")
+
+
+@router.post("/restart")
+def restart_course(payload: RestartCourse, x_training_profile: str | None = Header(default=None)):
+    p = person(x_training_profile)
+    from training.restart import restart_learning
+    archive_id, snapshot = restart_learning(store.connection, p["id"], [
+        ("attempts", "exercise_id IN (SELECT id FROM exercises WHERE learner_id=?)"),
+        ("drafts", "exercise_id IN (SELECT id FROM exercises WHERE learner_id=?)"),
+        ("exercises", "learner_id=?"), ("reviews", "learner_id=?"),
+    ], clear_current=False)
+    return {"restarted": True, "archive_id": archive_id, "exercise_ids": [row["id"] for row in snapshot["exercises"]]}
+
+
 def exercise_view(p, e):
     lesson = catalogue.BY_ID[e["lesson_id"]]
     with store.connection() as c:

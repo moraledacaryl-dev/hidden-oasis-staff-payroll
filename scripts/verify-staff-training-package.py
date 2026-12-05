@@ -98,6 +98,13 @@ with tempfile.TemporaryDirectory(prefix="staff-package-smoke-") as temp:
         assert request("/api/training/check", {"exercise_id": exercise["exercise_id"]})["passed"]
         assert request("/api/training/report")["passed"] == 1
         proof["checks"]["full_backup_restore"] = True
+        before = request("/api/training/catalogue")["learner"]
+        restarted = request("/api/training/restart", {"confirmation": "RESTART"})
+        assert restarted["restarted"] and exercise["exercise_id"] in restarted["exercise_ids"]
+        after = request("/api/training/report")
+        assert after["passed"] == 0 and after["attempts"] == [] and not after["trainer_signed_off"]
+        assert request("/api/training/catalogue")["learner"] == before
+        proof["checks"]["per_learner_course_restart"] = True
     finally: stop(child)
     assert list((data / "backups").glob("*.zip"))
     proof["checks"].update({"automatic_backup": True, "local_services_stopped": True})

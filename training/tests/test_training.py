@@ -257,6 +257,40 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual(tuple(x.isoformat() for x in cutoff_containing(date.fromisoformat(d["pay_day"]))), (d["pay_start"], d["pay_end"]))
             self.assertGreaterEqual(d["payout"], d["pay_end"])
 
+    def test_restart_all_keeps_login_archives_evidence_and_isolates_learners(self):
+        from training import store, catalogue
+        h = self.profile()
+        other = self.profile()
+        lesson = next(l for l in catalogue.ALL if "owner" in l["paths"] and not l["final"])
+        stale, e, _ = self.start(lesson["id"], h)
+        _, second, _ = self.start(lesson["id"], other)
+        self.checked(stale, e, expected=True, answer=0, note="Keep my previous attempt")
+        before_other = self.client.get("/api/v1/training/report", headers=other).json()
+        learner_id = store.learner(h["X-Training-Profile"])["id"]
+        with store.connection() as c:
+            c.execute("UPDATE attempts SET passed=1 WHERE exercise_id=?", (e["exercise_id"],))
+        self.assertEqual(self.client.post("/api/v1/training/restart",headers=h,json={"confirmation":"no"}).status_code,422)
+        result=self.client.post("/api/v1/training/restart",headers=h,json={"confirmation":"RESTART"})
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertEqual(store.learner(h["X-Training-Profile"])["id"],learner_id)
+        report=self.client.get("/api/v1/training/report",headers=h).json()
+        self.assertEqual(report["passed"],0)
+        self.assertEqual(report["attempts"],[])
+        self.assertFalse(report["trainer_signed_off"])
+        self.assertEqual(self.client.get("/api/v1/training/report",headers=other).json(),before_other)
+        self.assertEqual(self.client.get("/api/v1/training/current",headers=stale).status_code,409)
+        with store.connection() as c:
+            snapshot=json.loads(c.execute("SELECT snapshot FROM course_restarts WHERE id=?",(result.json()["archive_id"],)).fetchone()[0])
+        self.assertEqual(snapshot["attempts"][0]["note"],"Keep my previous attempt")
+        _, fresh, _=self.start(lesson["id"],h)
+        self.assertNotEqual(fresh["exercise_id"],e["exercise_id"])
+        self.assertEqual(fresh["generation"],1)
+        name=store.learner(h["X-Training-Profile"])["name"]
+        resumed=self.client.post("/api/v1/training/profile",json={"name":name,"pin":"392841","create":False})
+        self.assertEqual(resumed.status_code,200,resumed.text)
+        self.assertEqual(store.learner(resumed.json()["profile_token"])["id"],learner_id)
+        self.assertEqual(self.client.post("/api/v1/training/restart",json={"confirmation":"RESTART"}).status_code,401)
+
     def test_launcher_rejects_operational_settings_before_creating_data(self):
         import subprocess
         target = Path(self.temp.name).resolve() / "must-not-exist"
