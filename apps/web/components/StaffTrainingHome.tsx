@@ -41,7 +41,7 @@ export function StaffTrainingHome() {
   }
   const lessons = data?.lessons.filter(l => data.learner && l.paths.includes(data.learner.path)) || [];
   const modules = Array.from(new Set(lessons.map(l => l.module)));
-  const nextLesson = lessons.find(l => !data?.progress[l.id]?.passed && (!l.final || lessons.filter(row => !row.final).every(row => data?.progress[row.id]?.passed)));
+  const nextLesson = lessons.find(l => !l.final && !data?.progress[l.id]?.passed && data?.progress[l.id]?.attempts) || lessons.find(l => !data?.progress[l.id]?.passed && (!l.final || lessons.filter(row => !row.final).every(row => data?.progress[row.id]?.passed)));
   const matches = (l: TrainingLesson) => `${l.title} ${l.brief} ${l.module}`.toLowerCase().includes(search.trim().toLowerCase()) && (statusFilter === "all" || (statusFilter === "passed" ? Boolean(data?.progress[l.id]?.passed) : !data?.progress[l.id]?.passed));
   const prerequisitesPassed = lessons.filter(l => !l.final).every(l => data?.progress[l.id]?.passed);
 
