@@ -3,7 +3,7 @@ import { ACCESS_TOKEN_COOKIE, NAME_COOKIE, ROLE_COOKIE } from "@/lib/session-cli
 import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
-const allowed = new Set(["catalogue", "profile", "logout", "start", "current", "draft", "check", "report", "trainer", "review", "reset-pin"]);
+const allowed = new Set(["catalogue", "profile", "logout", "start", "current", "draft", "check", "report", "trainer", "review", "reset-pin", "restart"]);
 
 async function proxy(request: Request, context: { params: Promise<{ action: string }> }) {
   const { action } = await context.params;
@@ -23,6 +23,9 @@ async function proxy(request: Request, context: { params: Promise<{ action: stri
   const result = NextResponse.json(resultData, { status: response.status });
   if (response.ok && action === "profile") {
     result.cookies.set("ho_staff_training_profile", data.profile_token, options);
+    for (const name of ["ho_staff_training_exercise", ACCESS_TOKEN_COOKIE, NAME_COOKIE, ROLE_COOKIE]) result.cookies.delete(name);
+  }
+  if (response.ok && action === "restart") {
     for (const name of ["ho_staff_training_exercise", ACCESS_TOKEN_COOKIE, NAME_COOKIE, ROLE_COOKIE]) result.cookies.delete(name);
   }
   if (response.ok && action === "start") {

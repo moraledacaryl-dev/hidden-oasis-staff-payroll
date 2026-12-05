@@ -31,7 +31,7 @@ def default_data():
 
 
 def assert_ports_free():
-    for port in (3430, 8430):
+    for port in (3440, 8440):
         with socket.socket() as probe:
             if os.name != "nt": probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             elif hasattr(socket, "SO_EXCLUSIVEADDRUSE"): probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -78,7 +78,7 @@ def main():
     if args.api:
         import uvicorn
         from training.main import create_app
-        uvicorn.run(create_app(), host="127.0.0.1", port=8430, loop="asyncio", http="h11", access_log=False)
+        uvicorn.run(create_app(), host="127.0.0.1", port=8440, loop="asyncio", http="h11", access_log=False)
         return
     assert_ports_free()
     from training.recovery import backup
@@ -109,18 +109,18 @@ def main():
     with (logdir / "api.log").open("w") as api_log, (logdir / "web.log").open("w") as web_log:
         try:
             children.append(subprocess.Popen(api_args, cwd=data, env=clean_env, stdout=api_log, stderr=api_log))
-            env = {**clean_env, "STAFF_PAYROLL_TRAINING": "1", "NEXT_PUBLIC_STAFF_TRAINING": "1", "NEXT_TELEMETRY_DISABLED": "1", "HOSTNAME": "127.0.0.1", "PORT": "3430", "NODE_ENV": "production"}
+            env = {**clean_env, "STAFF_PAYROLL_TRAINING": "1", "NEXT_PUBLIC_STAFF_TRAINING": "1", "NEXT_TELEMETRY_DISABLED": "1", "HOSTNAME": "127.0.0.1", "PORT": "3440", "NODE_ENV": "production"}
             children.append(subprocess.Popen([str(node), "server.js"], cwd=web, env=env, stdout=web_log, stderr=web_log))
             for _ in range(120):
                 if stopping: return
                 if any(c.poll() is not None for c in children): raise RuntimeError("Training did not start. Open the logs folder for your trainer.")
                 try:
-                    with urlopen("http://127.0.0.1:3430/api/training/catalogue", timeout=1) as response:
+                    with urlopen("http://127.0.0.1:3440/api/training/catalogue", timeout=1) as response:
                         if json.load(response).get("environment") == "isolated-training": break
                 except OSError: time.sleep(.25)
             else: raise RuntimeError("Training took too long to start. Stop it and try again.")
             if not args.serve and os.getenv("STAFF_TRAINING_NO_BROWSER") != "1":
-                webbrowser.open("http://127.0.0.1:3430/training")
+                webbrowser.open("http://127.0.0.1:3440/training")
             while not stopping:
                 if any(c.poll() is not None for c in children): raise RuntimeError("A training service stopped. Your saved records are kept. Reopen the app.")
                 time.sleep(.3)

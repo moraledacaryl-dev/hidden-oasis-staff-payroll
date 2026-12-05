@@ -10,7 +10,7 @@ internal static class Program {
     }
 }
 internal sealed class TrainingWindow : Form {
-    const string Url = "http://127.0.0.1:3430/training";
+    const string Url = "http://127.0.0.1:3440/training";
     readonly string data = Environment.GetEnvironmentVariable("STAFF_TRAINING_DATA") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HiddenOasis", "StaffTraining");
     Process? runtime;
     readonly Label status = new() { AutoSize = true, MaximumSize = new Size(440, 100), Text = "Ready to start" };
@@ -52,7 +52,7 @@ internal sealed class TrainingWindow : Form {
                 cancellation.Token.ThrowIfCancellationRequested();
                 if (child.HasExited) throw new Exception("Could not open training. Ask your trainer to check launcher-error.log and the logs folder.");
                 try {
-                    using var response = await client.GetAsync("http://127.0.0.1:3430/api/training/catalogue", cancellation.Token);
+                    using var response = await client.GetAsync("http://127.0.0.1:3440/api/training/catalogue", cancellation.Token);
                     using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellation.Token));
                     if (response.IsSuccessStatusCode && doc.RootElement.GetProperty("environment").GetString() == "isolated-training") { start.Text = "Open training"; start.Enabled = true; status.Text = "Training is running on this computer"; OpenBrowser(); return; }
                 } catch (HttpRequestException) {} catch (TaskCanceledException) { cancellation.Token.ThrowIfCancellationRequested(); }
