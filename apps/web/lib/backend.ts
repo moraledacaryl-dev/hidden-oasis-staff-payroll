@@ -2,7 +2,7 @@ import { cookies } from "next/headers";
 import { ACCESS_TOKEN_COOKIE } from "./session-client";
 
 export function apiBaseUrl(): string {
-  if (process.env.STAFF_PAYROLL_TRAINING === "1") return "http://127.0.0.1:8430";
+  if (process.env.STAFF_PAYROLL_TRAINING === "1") return "http://127.0.0.1:8440";
   return (
     process.env.STAFF_PAYROLL_API_URL ||
     process.env.NEXT_PUBLIC_STAFF_PAYROLL_API_URL ||

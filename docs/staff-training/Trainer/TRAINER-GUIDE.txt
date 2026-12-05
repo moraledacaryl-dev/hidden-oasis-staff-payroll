@@ -69,7 +69,7 @@ and set a new six-digit-or-longer PIN. This signs out old sessions and keeps
 all records and evidence. Never delete a learner to recover access.
 
 TROUBLESHOOTING
-The launcher owns only 127.0.0.1 ports 3430 and 8430. Stop an earlier Staff
+The launcher owns only 127.0.0.1 ports 3440 and 8440. Stop an earlier Staff
 training window before opening another one. Other Hidden Oasis training apps
 use different ports. If startup fails, retain launcher-error.log and logs/.
 Closing the launcher stops its local services. A browser tab can remain open;
