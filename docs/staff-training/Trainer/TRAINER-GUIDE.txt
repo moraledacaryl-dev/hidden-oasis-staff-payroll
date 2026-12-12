@@ -1,0 +1,79 @@
+STAFF & PAYROLL TRAINER GUIDE — course 2026.12.01.1
+
+SETUP
+Use the package for the computer: Mac arm64 for Apple Silicon, Mac x64 for
+Intel, Windows x64 for 64-bit Windows. Keep the whole extracted package.
+On Mac, if the test app is blocked, use Finder's Open action and follow
+System Settings > Privacy & Security for this app. On Windows, review the
+source and checksums before allowing the unsigned training application.
+
+Learners create a local name, six-digit-or-longer PIN, and assigned role.
+Names are unique on that computer. Reuse the same learner name to resume.
+Use a new learner profile for a different role path. A role's lesson may
+intentionally open another practice account to show the complete handover.
+The lesson names the fictional account. No live account is needed.
+
+COURSE
+Employees: schedule acknowledgement, time adjustment requests, leave, payslips.
+General Manager: mobile scheduling, publication, rest days, actual time,
+attendance corrections, leave decisions, and clear HR notes.
+HR & payroll: staff records, example advances, payroll preparation, benefits.
+Owner: oversight, approval, confirmed payment, and the related staff workflows.
+The course uses the production app baseline with the mobile selected-date fix.
+Example pay, rates, deductions, and policies are teaching fixtures; confirm
+your organization's actual policies and applicable requirements separately.
+
+LESSONS AND EVIDENCE
+The coach gives the assignment and optional steps. Opening a screen, saving
+a trainer note, or reading guidance never completes a practical exercise.
+Check my saved work compares the actual saved records with the assignment.
+Decision lessons check the chosen action. Failed checks explain what remains.
+Every lesson has its own database. Returning to it resumes the same case,
+dates, notes, and saved records. Try a fresh case creates another case and
+preserves earlier work and attempts. Old passed lessons stay in the history.
+Help is recorded for the whole case. Use a fresh case for independent work.
+
+REVIEW AND SIGN-OFF
+Open Training home > Trainer review. The trainer key is in the data folder's
+trainer-key file. The launcher's Training data folder button opens that folder.
+Mac: ~/Library/Application Support/HiddenOasis/StaffTraining
+Windows: %LOCALAPPDATA%\HiddenOasis\StaffTraining
+Keep the trainer key with trainer records rather than learner handouts.
+Review the learner's attempts and downloaded evidence. Observe the independent
+task. Sign-off requires every assigned lesson and the latest independent check
+to pass without help. Record the observed evidence and any remaining coaching.
+New evidence invalidates a prior sign-off until reviewed again. Completion is
+preparation for supervised live work, not permission to pay live staff.
+
+BACKUP AND RECOVERY
+Stop training first. Choose Back up learning in the launcher and save to a new
+ZIP filename. It includes learners, exercise records, attempts, notes, reviews,
+and local keys. A new automatic backup is also made before each later launch.
+Keep backups with trainer records. Downloaded progress reports are evidence,
+not full practice backups. Reports cannot be imported to change scores.
+The app stores records outside the installation folder. Replacing the app
+keeps them. Do not delete the data folder when upgrading or troubleshooting.
+
+To restore, keep the original folder as a backup and choose a NEW EMPTY data
+folder. The bundled runtime validates the archive and every database before
+restoring. A mismatched or incomplete archive is rejected without overwriting.
+Mac Terminal (adjust paths; keep the quotes):
+  "/Applications/Hidden Oasis Staff Training.app/Contents/Resources/StaffTrainingRuntime/StaffTrainingRuntime" --restore "/path/backup.zip" --data "/path/new-empty-StaffTraining"
+Windows PowerShell (from the extracted package):
+  & ".\StaffTrainingRuntime\StaffTrainingRuntime.exe" --restore "C:\path\backup.zip" --data "C:\path\new-empty-StaffTraining"
+After checking the restored folder, keep the earlier default data folder under
+a different name and move the restored folder to the default data location.
+Use the same learner name and PIN. If a PIN is lost, use Trainer review >
+Recover a forgotten learner PIN. Confirm their identity, record the reason,
+and set a new six-digit-or-longer PIN. This signs out old sessions and keeps
+all records and evidence. Never delete a learner to recover access.
+
+TROUBLESHOOTING
+The launcher owns only 127.0.0.1 ports 3430 and 8430. Stop an earlier Staff
+training window before opening another one. Other Hidden Oasis training apps
+use different ports. If startup fails, retain launcher-error.log and logs/.
+Closing the launcher stops its local services. A browser tab can remain open;
+reopen the launcher and refresh the tab to continue. Saved records are kept.
+Do not run this package with production database or integration settings.
+Unsupported import, account-admin, and integration actions are blocked in
+training. Follow the assigned lesson rather than uploading operational files.

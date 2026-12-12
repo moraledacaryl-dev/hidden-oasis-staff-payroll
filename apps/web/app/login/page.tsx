@@ -1,8 +1,10 @@
 import { Suspense } from "react";
 import { LoginForm } from "./LoginForm";
 import { CalendarDays, Users, Check } from "lucide-react";
+import { redirect } from "next/navigation";
 
 export default function LoginPage() {
+  if (process.env.NEXT_PUBLIC_STAFF_TRAINING === "1") redirect("/training");
   return (
     <main className="login-page">
       <section className="staff-login-identity" aria-label="Hidden Oasis Staff and Payroll">

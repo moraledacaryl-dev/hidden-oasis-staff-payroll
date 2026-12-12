@@ -43,3 +43,11 @@ latest_local_fix.patch
 # SQLite runtime sidecar files
 data/*.sqlite-shm
 data/*.sqlite-wal
+
+# Standalone training build outputs
+.venv-training/
+build/
+dist/
+*.spec
+deployment/staff-training/windows/bin/
+deployment/staff-training/windows/obj/
