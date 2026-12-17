@@ -1,0 +1,5 @@
+{
+  "release_sha": "c55af2e7abe99927bedff21e1e5473f448891fa8",
+  "target": "inventory-production",
+  "purpose": "Inventory item count timestamps"
+}
