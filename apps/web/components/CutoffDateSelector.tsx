@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+
 export function CutoffDateSelector({
   periodStart,
   periodEnd,
@@ -11,6 +13,8 @@ export function CutoffDateSelector({
   payoutDate: string;
   latestAllowedEnd: string;
 }) {
+  const [selectedEnd, setSelectedEnd] = useState(periodEnd);
+
   return (
     <form className="cutoff-form" method="get">
       <span className="cutoff-toolbar-label">Cutoff</span>
@@ -35,7 +39,8 @@ export function CutoffDateSelector({
           max={latestAllowedEnd}
           name="end"
           type="date"
-          defaultValue={periodEnd}
+          value={selectedEnd}
+          onChange={(event) => setSelectedEnd(event.currentTarget.value)}
         />
       </div>
       <div className="field cutoff-field">
@@ -43,13 +48,15 @@ export function CutoffDateSelector({
         <input
           data-payroll-payout-date="true"
           id="payout-date"
-          min={periodEnd}
+          min={selectedEnd || undefined}
+          aria-describedby="payout-date-help"
           name="payout"
           type="date"
           defaultValue={payoutDate}
         />
       </div>
       <button className="primary-button" type="submit">View</button>
+      <span id="payout-date-help" className="muted">Already paid? Use the actual payment date.</span>
     </form>
   );
 }

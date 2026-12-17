@@ -22,6 +22,13 @@ class CustomCutoffContractTests(unittest.TestCase):
         self.assertIn('name="payout"', source)
         self.assertIn("Payment date", source)
 
+    def test_payment_date_minimum_follows_the_edited_cutoff(self) -> None:
+        source = Path("apps/web/components/CutoffDateSelector.tsx").read_text(encoding="utf-8")
+
+        self.assertIn("setSelectedEnd(event.currentTarget.value)", source)
+        self.assertIn("min={selectedEnd || undefined}", source)
+        self.assertNotIn("min={periodEnd}", source)
+
     def test_draft_uses_canonical_semimonthly_label(self) -> None:
         source = Path("apps/web/components/PayrollDraftButton.tsx").read_text(encoding="utf-8")
 
