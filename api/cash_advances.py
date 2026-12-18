@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 from datetime import datetime
 
 from fastapi import APIRouter, Header, HTTPException
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from api.cash_advance_service import (
     CashAdvancePayload,
@@ -49,6 +49,12 @@ class ReleasePayload(BaseModel):
         return cleaned or None
 
 
+
+
+class HistoricalReleasePayload(BaseModel):
+    release_date: date
+    reason: str = Field(min_length=1, max_length=500)
+    confirmed_received: bool = False
 
 
 def _columns(conn, table: str) -> set[str]:
@@ -472,6 +478,77 @@ def confirm_cash_advance_release(
         )
         conn.commit()
         return {"ok": True, "already_recorded": False, "cash_advance_id": cash_advance_id}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@router.post("/cash-advances/{cash_advance_id}/record-past-release")
+def record_past_cash_advance_release(
+    cash_advance_id: int,
+    payload: HistoricalReleasePayload,
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> dict[str, Any]:
+    """Record a previously issued advance without replaying its cash or repayment entries."""
+    user = require_cash_advance_editor(authorization, x_api_key)
+    if user.get("role_key") != "owner":
+        raise HTTPException(status_code=403, detail="Only the owner can record a past release.")
+    reason = payload.reason.strip()
+    if not payload.confirmed_received or not reason:
+        raise HTTPException(status_code=422, detail="Confirm the past handover and enter its evidence.")
+    if payload.release_date > datetime.now(ZoneInfo("Asia/Manila")).date():
+        raise HTTPException(status_code=422, detail="Release date cannot be in the future.")
+    release_date = payload.release_date.isoformat()
+    conn = get_conn(DB_PATH)
+    try:
+        ensure_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        _ensure_lifecycle_events(conn)
+        advance = _load_for_transition(conn, cash_advance_id)
+        existing_date = str(advance.get("released_at") or "")[:10]
+        if existing_date:
+            if existing_date == release_date and advance.get("historical_release_reason") == reason:
+                conn.rollback()
+                return {"ok": True, "already_recorded": True}
+            raise HTTPException(status_code=409, detail="A release is already recorded; it was not changed.")
+        summary = calculate_balance(conn, cash_advance_id)
+        if (
+            int(advance.get("release_confirmation_required") or 0) != 1
+            or _canonical_status(advance.get("status")) not in {"Active", "Partially Paid", "Fully Paid"}
+            or not str(advance.get("approved_at") or "").strip()
+            or summary["paid"] <= 0
+        ):
+            raise HTTPException(status_code=409, detail="An approved advance with a prior repayment is required.")
+        advance_date = str(advance.get("advance_date") or advance.get("request_date") or "")[:10]
+        if not advance_date or release_date < advance_date:
+            raise HTTPException(status_code=422, detail="Release date cannot precede the advance date.")
+        earliest = fetchone(conn, """
+            SELECT MIN(date(r.repayment_date)) AS first_date
+              FROM cash_advance_repayments r
+              LEFT JOIN payroll_runs pr ON pr.id = r.payroll_run_id
+             WHERE r.cash_advance_id=? AND COALESCE(r.active,1)=1
+               AND (r.source='Manual' OR COALESCE(pr.status,'') IN ('Paid','Locked','Released'))
+        """, (cash_advance_id,)) or {}
+        if earliest.get("first_date") and release_date > earliest["first_date"]:
+            raise HTTPException(status_code=422, detail="Release date cannot follow a confirmed repayment.")
+        actor = str(user.get("display_name") or "Owner")
+        stamp = now_iso()
+        status = str(advance["status"])
+        conn.execute("""
+            UPDATE cash_advances
+               SET released_at=?, released_by=?, historical_release_reason=?, updated_by=?, updated_at=?
+             WHERE id=?
+        """, (release_date, actor, reason, actor, stamp, cash_advance_id))
+        conn.execute("""
+            INSERT INTO cash_advance_lifecycle_events
+                (cash_advance_id,from_status,to_status,reason,actor_id,actor_name,created_at)
+            VALUES (?,?,?,?,?,?,?)
+        """, (cash_advance_id, status, status, f"Past release recorded ({release_date}): {reason}", user.get("id"), actor, stamp))
+        conn.commit()
+        return {"ok": True, "already_recorded": False}
     except Exception:
         conn.rollback()
         raise

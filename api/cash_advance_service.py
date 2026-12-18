@@ -126,6 +126,7 @@ def ensure_schema(conn) -> None:
         "release_reference": "TEXT",
         "released_at": "TEXT",
         "released_by": "TEXT",
+        "historical_release_reason": "TEXT",
         "drawer_movement_id": "INTEGER",
     })
 
