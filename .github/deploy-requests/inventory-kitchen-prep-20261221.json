@@ -1,0 +1,5 @@
+{
+  "release_sha": "cd50f541a048cfc9ea1165a34e8971d77034b4aa",
+  "target": "inventory-production",
+  "purpose": "Inventory kitchen prep baselines and batch logging"
+}
