@@ -1,0 +1,5 @@
+{
+  "target": "pos-production",
+  "release_sha": "395218d30862e21640ecd9049075e7c1ae7b1cc9",
+  "reason": "Release approved POS checkout improvements and patched Next.js with mandatory exact-SHA certification, protected backup, rollback, and health verification."
+}
