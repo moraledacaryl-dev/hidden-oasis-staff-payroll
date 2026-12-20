@@ -1,0 +1,5 @@
+{
+  "target": "pos-production",
+  "release_sha": "8b436ae22fb3d4a9479e785f55d546e83cab110f",
+  "purpose": "Verified tablet split-payment and booked-room checkout improvements."
+}
