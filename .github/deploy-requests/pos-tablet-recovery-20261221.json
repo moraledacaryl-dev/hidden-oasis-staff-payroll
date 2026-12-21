@@ -1,0 +1,5 @@
+{
+  "target": "pos-production",
+  "release_sha": "e59b649570f969fbfd989caf0559b8722f5b8d9a",
+  "purpose": "Tablet checkout guidance and payment recovery."
+}
