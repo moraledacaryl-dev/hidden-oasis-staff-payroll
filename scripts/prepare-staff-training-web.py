@@ -23,7 +23,7 @@ except subprocess.CalledProcessError:
     revision = "source-package"
 (standalone / "staff-training-build.json").write_text(json.dumps({
     "environment": "isolated-training", "application": "staff-payroll-training",
-    "source": revision, "course_version": "2026.12.01.1",
+    "source": revision, "course_version": "2026.12.21.1",
     "build_id_sha256": hashlib.sha256((web / ".next/BUILD_ID").read_bytes()).hexdigest(),
 }, indent=2) + "\n")
 print("Training web assets prepared and marked")
