@@ -1,0 +1,5 @@
+{
+  "target": "inventory-production",
+  "release_sha": "9dcd524d2a39b366a4a6d5f110bd01f5f9710407",
+  "purpose": "Non-posting inline approved-recipe and stock checks."
+}
