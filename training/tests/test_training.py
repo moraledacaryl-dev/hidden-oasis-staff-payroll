@@ -126,6 +126,29 @@ class TrainingTests(unittest.TestCase):
                 self.flow(lesson["rule"], h, e, d)
                 self.checked(h, e)
 
+    def test_supervisor_can_find_and_return_incomplete_attendance(self):
+        h, e, d = self.start("review-attendance", self.profile("supervisor"))
+        response = self.client.get(
+            "/api/v1/attendance/exceptions", headers=h,
+            params={"start_date": d["past_week"], "end_date": d["past_end"]},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        rows = response.json()
+        self.assertEqual(len(rows), 1, rows)
+        row = rows[0]
+        self.assertEqual(row["full_name"], "Mara Santos")
+        self.assertEqual(row["work_date"], d["past_day"])
+        self.assertEqual(row["actual_in"], "08:00")
+        self.assertIsNone(row["actual_out"])
+        self.assertEqual(row["attendance_status"], "Needs Review")
+        self.checked(h, e, False)
+        self.post(h, f"attendance/time-logs/{row['id']}/decision", {
+            "decision": "Needs Correction",
+            "reason": "Missing clock-out; confirm with employee",
+            "approved_ot_hours": 0,
+        })
+        self.checked(h, e)
+
     def test_decisions_have_no_answer_in_public_catalogue_and_wrong_answer_fails(self):
         from training.catalogue import ALL
         for lesson in ALL:

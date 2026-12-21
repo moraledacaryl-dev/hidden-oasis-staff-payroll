@@ -122,7 +122,7 @@ def seed(ident, rule, d):
                    attendance_status,scheduled_shift_id,created_at,updated_at)
                    VALUES(1,?,? ,?,'manual',?,?,?,?)""", (
                     attendance_day, "08:00", None if missing_out else "17:00",
-                    "Missing Clock-out" if missing_out else "Approved", past_shift, stamp, stamp))
+                    "Needs Review" if missing_out else "Approved", past_shift, stamp, stamp))
             leave_type = c.execute("SELECT id FROM leave_types WHERE name='Vacation Leave'").fetchone()[0]
             year = int(d["leave_day"][:4])
             c.execute("""INSERT INTO employee_leave_entitlements(employee_id,leave_type_id,year,credits,entitled,

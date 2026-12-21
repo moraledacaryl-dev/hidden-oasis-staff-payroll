@@ -50,7 +50,8 @@ export function PayslipCopy({ item, run, copyLabel, companyCopy = false }: { ite
           <p><span>Pag-IBIG</span><strong>{peso(item.pagibig_ee)}</strong></p>
           <p><span>Withholding tax</span><strong>{peso(item.tax)}</strong></p>
           <p><span>Cash advance</span><strong>{peso(item.cash_advance_deduction)}</strong></p>
-          {(item.statutory_catchups || []).map((line) => <p key={line.id}><span>{line.label}</span><strong>{peso(line.amount)}</strong></p>)}\n          <p><span>Other deductions{Number(item.statutory_catchup_total || 0) > 0 ? " (excluding benefit catch-ups)" : ""}</span><strong>{peso(Math.max(0, Number(item.other_deductions || 0) - Number(item.statutory_catchup_total || 0)))}</strong></p>
+          {(item.statutory_catchups || []).map((line) => <p key={line.id}><span>{line.label}</span><strong>{peso(line.amount)}</strong></p>)}
+          <p><span>Other deductions{Number(item.statutory_catchup_total || 0) > 0 ? " (excluding benefit catch-ups)" : ""}</span><strong>{peso(Math.max(0, Number(item.other_deductions || 0) - Number(item.statutory_catchup_total || 0)))}</strong></p>
           <p className="total-line"><span>Total deductions</span><strong>{peso(item.total_deductions)}</strong></p>
         </section>
       </div>
