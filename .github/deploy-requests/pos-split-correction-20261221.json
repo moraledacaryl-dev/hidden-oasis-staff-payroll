@@ -1,0 +1,5 @@
+{
+  "target": "pos-production",
+  "release_sha": "622007b312fac8ce25cd759e67789d740d1b6947",
+  "purpose": "Tablet split-payment correction and clearer checkout rows."
+}
