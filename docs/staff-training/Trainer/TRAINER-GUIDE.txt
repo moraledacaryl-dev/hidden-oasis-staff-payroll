@@ -1,4 +1,4 @@
-STAFF & PAYROLL TRAINER GUIDE — course 2026.12.01.1
+STAFF & PAYROLL TRAINER GUIDE — course 2026.12.21.1
 
 SETUP
 Use the package for the computer: Mac arm64 for Apple Silicon, Mac x64 for
