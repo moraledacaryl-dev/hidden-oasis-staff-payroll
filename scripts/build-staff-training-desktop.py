@@ -38,7 +38,7 @@ if sys.platform == "darwin":
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
         "CFBundleName": "Hidden Oasis Staff Training", "CFBundleDisplayName": "Hidden Oasis Staff Training",
         "CFBundleIdentifier": "app.hiddenoasis.staff-training", "CFBundleExecutable": "StaffTraining",
-        "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0.0", "CFBundleVersion": "2026.12.01.1",
+        "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0.0", "CFBundleVersion": "2026.12.21.1",
         "LSMinimumSystemVersion": "13.0", "NSHighResolutionCapable": True,
         "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
     }))

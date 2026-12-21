@@ -65,6 +65,6 @@ export function StaffTrainingHome() {
         {report?.reviews.length ? <section className="tr-panel"><h3>Trainer feedback</h3>{report.reviews.map((r, i) => <div key={i}><strong>{r.decision}</strong><p>{r.note}</p><small>{r.trainer} · {new Date(r.created_at).toLocaleDateString()}</small></div>)}</section> : null}
       </section>
     </div>}
-    <footer className="tr-home-footer">Course {data?.version || "2026.12.01.1"} · This course teaches app workflows using example figures. Your trainer confirms live policies and readiness.</footer>
+    <footer className="tr-home-footer">Course {data?.version || "2026.12.21.1"} · This course teaches app workflows using example figures. Your trainer confirms live policies and readiness.</footer>
   </main>;
 }

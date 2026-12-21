@@ -5,7 +5,7 @@ Dates are filled from each saved exercise so updates never move an old task.
 """
 from __future__ import annotations
 
-VERSION = "2026.12.01.1"
+VERSION = "2026.12.21.1"
 PATHS = {
     "staff": "Employee", "supervisor": "General Manager", "payroll": "HR & payroll", "owner": "Owner",
 }
@@ -92,15 +92,15 @@ ALL = [
          "approve_leave", ["owner", "supervisor"]),
     task("cash-request", "Cash advances", "Record an advance request", "owner", "/cash-advances",
          "Create a Pending cash advance for Mara Santos, request date {today}, amount ₱500, repayment per cutoff ₱100, note Training transport advance. Do not release it.",
-         ["Choose Add request and select Mara.", "Enter the assigned date, amount, and repayment amount.", "Save as Pending and check the employee and outstanding balance."],
+         ["Choose Add request and select Mara. This records the request, not money handed out.", "Enter the assigned date, amount, and repayment amount.", "Save as Pending. Verify the record before release; a request is not a repayment or a payroll deduction."],
          "cash_request", ["owner", "payroll"], reminder="A request, an approval, and a release are different events. A pending request is not cash paid."),
     task("cash-release", "Cash advances", "Release an approved example advance", "owner", "/cash-advances",
          "Mara’s ₱500 training advance is Approved. Release it by Bank transfer with reference TRAIN-CA-001. Confirm the repayment plan remains ₱100 per cutoff.",
-         ["Open the approved advance and check Mara, amount, and repayment plan.", "Choose Release, Bank transfer, and the assigned reference.", "Confirm release and inspect the resulting Released record."],
+         ["Open the approved advance and check Mara, amount, and repayment plan.", "After confirming the fictional funds were actually handed out, choose Release, Bank transfer, and the assigned reference.", "Confirm release and inspect the resulting Released record."],
          "cash_release", ["owner"]),
     task("payroll-draft", "Payroll", "Prepare a payroll draft", "payroll", "/cutoff?start={pay_start}&end={pay_end}&payout={payout}",
          "Prepare the Semi-monthly Draft for {pay_start} through {pay_end}, payout {payout}. Review the checks and employee totals first.",
-         ["Open the assigned completed cutoff and check its dates.", "Inspect the preview and resolve any blocking checks.", "Choose Create payroll draft; confirm the displayed payout date.", "Open the saved run and confirm Draft status."],
+         ["Open the assigned completed cutoff and check its dates.", "Inspect the preview and resolve any blocking checks.", "Check From, To and Payment date separately. The payment date can be earlier than today, but not earlier than To. If it was already paid, use the actual date, not today. In this sample use the assigned payout, then choose Create payroll draft.", "Open the saved run and confirm Draft status."],
          "draft", ["owner", "payroll"], reminder="These figures teach the app workflow. Your trainer sets the real payroll policy and confirms live computations."),
     task("payroll-submit", "Payroll", "Submit a draft for Owner review", "payroll", "/payroll/runs/1",
          "The Draft Training approval case covers {pay_start} through {pay_end}. Review Mara’s 8 regular hours, ₱1,000 gross and net pay, and the validation checks. Submit it for Owner review without approving or marking it Paid.",
@@ -112,7 +112,7 @@ ALL = [
          "approve_run", ["owner"]),
     task("payroll-paid", "Payroll", "Record payment once", "owner", "/payroll/runs/1",
          "Training approval case is Approved and the example payment has been confirmed. Mark it Paid with reference TRAIN-PAY-001.",
-         ["Recheck the Approved run, employee, and net total.", "Choose Mark paid, enter the confirmation text, and use the assigned payment reference.", "Confirm Paid status. Do not record another payment."],
+         ["Recheck the Approved run, employee, and net total.", "Choose Mark paid, enter the confirmation text, and use the assigned payment reference.", "Confirm Paid status, the actual payment date and reference. Do not record another payment."],
          "paid", ["owner"], reminder="In real work, mark Paid only after the actual payment is confirmed."),
     task("benefits", "Payroll", "Understand a monthly benefits position", "payroll", "/payroll/benefits",
          "A monthly benefits row says Pending next cutoff. The next cutoff has not yet been processed.",
