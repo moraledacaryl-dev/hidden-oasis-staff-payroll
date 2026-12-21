@@ -201,7 +201,7 @@ export default async function CutoffPage({ searchParams }: CutoffPageProps) {
         </header>
 
         <section className="card cutoff-toolbar" data-cutoff-selector="true" data-payroll-cutoff-selector="true" data-period-start={periodStart} data-period-end={periodEnd} data-payout-date={payoutDate} data-period-complete={periodComplete ? "true" : "false"} data-completed-default={periodComplete ? "true" : "false"}>
-          <CutoffDateSelector periodStart={periodStart} periodEnd={periodEnd} payoutDate={payoutDate} latestAllowedEnd={latestAllowedEnd} />
+          <CutoffDateSelector key={`${periodStart}/${periodEnd}/${payoutDate}`} periodStart={periodStart} periodEnd={periodEnd} payoutDate={payoutDate} latestAllowedEnd={latestAllowedEnd} />
         </section>
 
         <section className={`cutoff-readiness ${ready ? "ok" : "warning"}`}>
