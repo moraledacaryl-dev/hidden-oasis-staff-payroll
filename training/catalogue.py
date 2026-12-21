@@ -5,7 +5,7 @@ Dates are filled from each saved exercise so updates never move an old task.
 """
 from __future__ import annotations
 
-VERSION = "2026.12.01.1"
+VERSION = "2026.12.21.1"
 PATHS = {
     "staff": "Employee", "supervisor": "General Manager", "payroll": "HR & payroll", "owner": "Owner",
 }
@@ -100,7 +100,7 @@ ALL = [
          "cash_release", ["owner"]),
     task("payroll-draft", "Payroll", "Prepare a payroll draft", "payroll", "/cutoff?start={pay_start}&end={pay_end}&payout={payout}",
          "Prepare the Semi-monthly Draft for {pay_start} through {pay_end}, payout {payout}. Review the checks and employee totals first.",
-         ["Open the assigned completed cutoff and check its dates.", "Inspect the preview and resolve any blocking checks.", "Check From, To and Payment date separately. For an earlier real payout use its actual date, not today. In this sample use the assigned payout, then choose Create payroll draft.", "Open the saved run and confirm Draft status."],
+         ["Open the assigned completed cutoff and check its dates.", "Inspect the preview and resolve any blocking checks.", "Check From, To and Payment date separately. The payment date can be earlier than today, but not earlier than To. If it was already paid, use the actual date, not today. In this sample use the assigned payout, then choose Create payroll draft.", "Open the saved run and confirm Draft status."],
          "draft", ["owner", "payroll"], reminder="These figures teach the app workflow. Your trainer sets the real payroll policy and confirms live computations."),
     task("payroll-submit", "Payroll", "Submit a draft for Owner review", "payroll", "/payroll/runs/1",
          "The Draft Training approval case covers {pay_start} through {pay_end}. Review Mara’s 8 regular hours, ₱1,000 gross and net pay, and the validation checks. Submit it for Owner review without approving or marking it Paid.",
