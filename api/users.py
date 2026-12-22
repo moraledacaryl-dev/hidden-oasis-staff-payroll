@@ -6,7 +6,7 @@ import secrets
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 from api.security import current_user_from_token, require_api_key, role_to_key
 from core.mfa_security import (
@@ -31,7 +31,7 @@ router = APIRouter(prefix="/api/v1")
 
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(..., min_length=1)
-    new_password: str = Field(..., min_length=12)
+    new_password: str = Field(..., min_length=12, max_length=128)
 
 
 class ToggleUserActiveRequest(BaseModel):
@@ -46,6 +46,18 @@ class CreateUserRequest(BaseModel):
     display_name: str = Field(..., min_length=2, max_length=120)
     role: str = Field(default="Staff", min_length=2, max_length=40)
     employee_id: int | None = None
+    initial_password: SecretStr | None = None
+
+
+class ResetPasswordRequest(BaseModel):
+    initial_password: SecretStr | None = None
+
+
+def temporary_secret(initial: SecretStr | None) -> str:
+    value = initial.get_secret_value() if initial else f"HO-{secrets.token_urlsafe(12)}"
+    if not 12 <= len(value) <= 128:
+        raise HTTPException(status_code=422, detail="Use an initial password of 12 to 128 characters.")
+    return value
 
 
 class ChangeLoginNameRequest(BaseModel):
@@ -98,6 +110,7 @@ def public_app_user(row: dict[str, Any]) -> dict[str, Any]:
         "role_key": role_key,
         "active": int(row.get("active") or 0),
         "must_change_password": int(row.get("must_change_password") or 0),
+        "password_change_required": int(role_key != "owner" and bool(row.get("password_change_enforced"))),
         "mfa_enabled": int(row.get("mfa_enabled") or 0),
         "last_login_at": row.get("last_login_at"),
         "created_at": row.get("created_at"),
@@ -156,11 +169,16 @@ def change_password(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> dict[str, Any]:
     user = require_user(authorization, x_api_key)
+    if user.get("is_impersonating"):
+        raise HTTPException(status_code=403, detail="Change your own password from your own session.")
     conn = get_conn(DB_PATH)
     try:
+        conn.execute("BEGIN IMMEDIATE")
         row = fetchone(conn, "SELECT * FROM app_users WHERE id=? AND active=1", (user.get("id"),))
         if not row:
             raise HTTPException(status_code=401, detail="User no longer exists or is inactive.")
+        if int(user.get("session_version") or 1) != int(row.get("session_version") or 1):
+            raise HTTPException(status_code=401, detail="Session has been revoked. Sign in again.")
         if not verify_password(payload.current_password, row.get("password_hash")):
             raise HTTPException(status_code=400, detail="Current password is incorrect.")
         if len(payload.new_password) < 12:
@@ -190,7 +208,7 @@ def list_users(
         rows = fetchall(
             conn,
             """
-            SELECT au.id, au.display_name, au.role, au.active, au.must_change_password,
+            SELECT au.id, au.display_name, au.role, au.active, au.must_change_password, au.password_change_enforced,
                    au.mfa_enabled, au.last_login_at, au.created_at, au.employee_id,
                    e.full_name AS employee_name
             FROM app_users au
@@ -212,7 +230,7 @@ def create_user(
     owner = require_owner(authorization, x_api_key)
     display_name = " ".join(payload.display_name.strip().split())
     _role_key, role_name = normalized_role(payload.role)
-    temporary_password = f"HO-{secrets.token_urlsafe(12)}"
+    temporary_password = temporary_secret(payload.initial_password)
     conn = get_conn(DB_PATH)
     try:
         if fetchone(conn, "SELECT id FROM app_users WHERE lower(display_name)=lower(?)", (display_name,)):
@@ -226,10 +244,10 @@ def create_user(
             """
             INSERT INTO app_users(
                 display_name, role, password_hash, active, must_change_password,
-                session_version, mfa_enabled, created_at, employee_id
-            ) VALUES(?,?,?,1,1,1,0,?,?)
+                session_version, mfa_enabled, created_at, employee_id, password_change_enforced
+            ) VALUES(?,?,?,1,1,1,0,?,?,?)
             """,
-            (display_name, role_name, hash_password(temporary_password), now_iso(), payload.employee_id),
+            (display_name, role_name, hash_password(temporary_password), now_iso(), payload.employee_id, int(_role_key != "owner")),
         )
         user_id = int(cursor.lastrowid)
         log_audit(
@@ -253,11 +271,12 @@ def create_user(
 @router.post("/users/{user_id}/reset-password")
 def reset_user_password(
     user_id: int,
+    payload: ResetPasswordRequest | None = None,
     authorization: str | None = Header(default=None, alias="Authorization"),
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> dict[str, Any]:
     owner = require_owner(authorization, x_api_key)
-    temporary_password = f"HO-{secrets.token_urlsafe(9)}"
+    temporary_password = temporary_secret(payload.initial_password if payload else None)
     conn = get_conn(DB_PATH)
     try:
         row = fetchone(conn, "SELECT * FROM app_users WHERE id=?", (user_id,))
@@ -270,7 +289,7 @@ def reset_user_password(
         return {
             "ok": True,
             "temporary_password": temporary_password,
-            "user": public_app_user({**row, "must_change_password": 1}),
+            "user": public_app_user({**row, "must_change_password": 1, "password_change_enforced": role_to_key(row.get("role")) != "owner"}),
             "message": "Temporary password generated.",
         }
     finally:
@@ -345,7 +364,7 @@ def set_user_employee(
         updated = fetchone(
             conn,
             """
-            SELECT au.id, au.display_name, au.role, au.active, au.must_change_password,
+            SELECT au.id, au.display_name, au.role, au.active, au.must_change_password, au.password_change_enforced,
                    au.mfa_enabled, au.last_login_at, au.created_at, au.employee_id,
                    e.full_name AS employee_name
             FROM app_users au

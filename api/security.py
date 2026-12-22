@@ -104,6 +104,7 @@ def public_user(user: dict[str, Any]) -> dict[str, Any]:
         "role_key": role_key,
         "active": int(user.get("active") or 0),
         "must_change_password": int(user.get("must_change_password") or 0),
+        "password_change_required": int(role_key != ROLE_OWNER and bool(user.get("password_change_enforced"))),
         "mfa_enabled": int(user.get("mfa_enabled") or 0),
         "mfa_setup_required": int(
             privileged_mfa_required(user)
@@ -225,6 +226,7 @@ def current_user_from_token(
                 "impersonator_id": int(impersonator["id"]),
                 "impersonator_name": impersonator.get("display_name") or "Owner",
                 "must_change_password": 0,
+                "password_change_required": 0,
                 "mfa_setup_required": 0,
             }
         )
@@ -234,6 +236,8 @@ def current_user_from_token(
 def require_authenticated_user(
     user: dict[str, Any] = Depends(current_user_from_token),
 ) -> dict[str, Any]:
+    if user.get("password_change_required") and not user.get("is_impersonating"):
+        raise HTTPException(status_code=428, detail="Change your temporary password before continuing.")
     if (
         not user.get("is_impersonating")
         and int(user.get("mfa_setup_required") or 0)
