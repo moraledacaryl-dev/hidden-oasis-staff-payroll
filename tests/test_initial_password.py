@@ -31,6 +31,8 @@ def test_initial_staff_password_is_blocked_until_changed_and_reset_revokes_sessi
             temp=headers(initial)
             assert c.get("/api/v1/auth/me",headers=temp).status_code==200
             assert c.get("/api/v1/meta",headers=temp).status_code==428
+            assert c.get("/api/v1/me/published-self-service",headers=temp).status_code==428
+            assert c.post("/api/v1/me/leave-requests",headers=temp,json={}).status_code==428
             assert c.get("/api/v1/users",headers=temp).status_code==428
             assert c.post("/api/v1/auth/change-password", headers=temp,json={"current_password":"InitialPassword123","new_password":"InitialPassword123"}).status_code==422
             r=c.post("/api/v1/auth/change-password",headers=temp,json={"current_password":"InitialPassword123","new_password":"PrivatePassword123"})
