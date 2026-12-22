@@ -11,6 +11,7 @@ export type WebSession = {
   role: string;
   role_key: RoleKey;
   must_change_password: number;
+  password_change_required?: number;
   mfa_enabled: number;
   mfa_setup_required: number;
   employee_id?: number | null;

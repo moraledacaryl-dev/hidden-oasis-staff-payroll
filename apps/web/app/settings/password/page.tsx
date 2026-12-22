@@ -3,7 +3,7 @@ import { PasswordChangeForm } from "@/components/PasswordChangeForm";
 
 export default async function PasswordSettingsPage() {
   return (
-    <Shell allowedRoles={["owner", "payroll", "supervisor", "staff"]} allowAccountSetup>
+    <Shell allowedRoles={["owner", "payroll", "supervisor", "staff"]} allowAccountSetup allowPasswordSetup>
       <div className="page">
         <header className="page-header">
           <div className="grid">

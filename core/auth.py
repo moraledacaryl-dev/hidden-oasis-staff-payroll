@@ -47,8 +47,8 @@ def set_user_password(
     commit: bool = True,
 ) -> None:
     conn.execute(
-        "UPDATE app_users SET password_hash=?, must_change_password=? WHERE id=?",
-        (hash_password(password), int(must_change), user_id),
+        "UPDATE app_users SET password_hash=?, must_change_password=?, password_change_enforced=CASE WHEN lower(role) IN ('owner','admin','administrator') THEN 0 ELSE ? END WHERE id=?",
+        (hash_password(password), int(must_change), int(must_change), user_id),
     )
     if commit:
         conn.commit()
