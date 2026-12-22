@@ -23,6 +23,8 @@ jobs:
       - name: Verify runtime and dependency contract
         run: python scripts/verify_runtime_contract.py
       - run: python -m pip install --disable-pip-version-check -r requirements-api.txt
+      - name: Install HTTP test client
+        run: python -m pip install --disable-pip-version-check httpx==0.28.1
       - run: python -m pip check
       - run: PYTHONPYCACHEPREFIX=/tmp/pycache python -m compileall -q api core scripts tests
       - name: Run Python unit tests
