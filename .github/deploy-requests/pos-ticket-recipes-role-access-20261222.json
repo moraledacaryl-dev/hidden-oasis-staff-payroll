@@ -1,0 +1,5 @@
+{
+  "target": "pos-production",
+  "release_sha": "0de4631b4339f712c26aafbac24b082623958ff4",
+  "purpose": "Read-only kitchen ticket recipe drawer and editable Kitchen, Café and Barista access."
+}
