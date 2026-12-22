@@ -48,6 +48,7 @@ async function loadMyPayroll(): Promise<MyPayrollResponse> {
 export default async function MyPortalPage() {
   const session = await currentSession();
   if (!session) redirect("/login");
+  if (!session.is_impersonating && session.password_change_required) redirect("/settings/password");
   if (session.role_key !== "staff") {
     return <Shell allowedRoles={["staff"]}><div /></Shell>;
   }
