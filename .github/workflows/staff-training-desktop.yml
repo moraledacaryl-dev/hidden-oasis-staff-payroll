@@ -1,0 +1,81 @@
+name: Staff training standalone packages
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'training/**'
+      - 'scripts/*staff-training*'
+      - 'scripts/staff_training_node.py'
+      - 'deployment/staff-training/**'
+      - 'docs/staff-training/**'
+      - 'requirements-training.txt'
+      - '.github/workflows/staff-training-desktop.yml'
+permissions: {contents: read}
+jobs:
+  training-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: '${{ github.event.pull_request.head.sha || github.sha }}'}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -r requirements-training.txt httpx==0.28.1
+      - run: python -m unittest discover -s training/tests -v
+  desktop:
+    needs: training-checks
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-latest, platform: Mac-arm64}
+          - {os: macos-15-intel, platform: Mac-x64}
+          - {os: windows-latest, platform: Windows-x64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: '${{ github.event.pull_request.head.sha || github.sha }}'}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - uses: actions/setup-dotnet@v4
+        if: runner.os == 'Windows'
+        with: {dotnet-version: '8.0.x'}
+      - run: pip install -r requirements-training.txt pyinstaller==6.16.0
+      - run: npm ci
+        working-directory: apps/web
+      - run: npm run build
+        working-directory: apps/web
+        env: {NEXT_PUBLIC_STAFF_TRAINING: '1', STAFF_PAYROLL_TRAINING: '1', NEXT_TELEMETRY_DISABLED: '1'}
+      - run: python scripts/prepare-staff-training-web.py
+      - run: python scripts/build-staff-training-desktop.py
+      - name: Verify frozen employee workflow, restart, and full recovery
+        shell: python
+        run: |
+          import os, subprocess, sys
+          runtime='dist/StaffTrainingRuntime/StaffTrainingRuntime'+('.exe' if os.name=='nt' else '')
+          subprocess.run([sys.executable,'scripts/verify-staff-training-package.py','--runtime',runtime,'--output','dist/VERIFICATION.json'],check=True)
+      - name: Verify Mac integrity after employee workflows
+        if: runner.os == 'macOS'
+        run: codesign --verify --deep --strict 'dist/Hidden Oasis Staff Training.app'
+      - name: Package verified app
+        shell: python
+        run: |
+          from pathlib import Path
+          import hashlib, os, shutil, subprocess
+          platform='${{ matrix.platform }}'
+          folder=Path('dist')/('Staff-Training-'+platform)
+          shutil.copyfile('dist/VERIFICATION.json',folder/'VERIFICATION.json')
+          output=Path('dist')/('Hidden-Oasis-Staff-Training-'+platform+'.zip')
+          if os.name=='nt': shutil.make_archive(str(output)[:-4],'zip',folder.parent,folder.name)
+          else: subprocess.run(['ditto','-c','-k','--sequesterRsrc','--keepParent',str(folder),str(output)],check=True)
+          output.with_suffix('.zip.sha256').write_text(hashlib.sha256(output.read_bytes()).hexdigest()+'  '+output.name+'\n')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Staff-Training-${{ matrix.platform }}
+          path: |
+            dist/Hidden-Oasis-Staff-Training-*.zip
+            dist/Hidden-Oasis-Staff-Training-*.zip.sha256
+            dist/VERIFICATION.json
+          if-no-files-found: error

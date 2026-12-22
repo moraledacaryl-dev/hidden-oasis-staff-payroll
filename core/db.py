@@ -12,7 +12,13 @@ DB_PATH = Path(os.getenv("STAFF_PAYROLL_DB_PATH", str(DATA_DIR / "staff_payroll.
 
 
 def get_conn(db_path: Path | str = DB_PATH) -> sqlite3.Connection:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if os.getenv("STAFF_PAYROLL_TRAINING") == "1":
+        from training.safety import practice_db
+        db_path = practice_db.get() or db_path
+    if os.getenv("STAFF_PAYROLL_TRAINING") == "1":
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    else:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
     timeout_seconds = max(1.0, float(os.getenv("STAFF_PAYROLL_DB_TIMEOUT_SECONDS", "15")))
     conn = sqlite3.connect(str(db_path), timeout=timeout_seconds, check_same_thread=False)
     conn.row_factory = sqlite3.Row

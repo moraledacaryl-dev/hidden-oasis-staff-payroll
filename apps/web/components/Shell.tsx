@@ -30,6 +30,7 @@ function AccessRestricted({ role, allowedRoles }: { role: RoleKey; allowedRoles:
 }
 
 function AppLinks() {
+  if (process.env.NEXT_PUBLIC_STAFF_TRAINING === "1") return <Link href="/training">Training home</Link>;
   const apps = [
     process.env.NEXT_PUBLIC_OPERATIONS_APP_URL
       ? { label: "Operations", href: process.env.NEXT_PUBLIC_OPERATIONS_APP_URL }

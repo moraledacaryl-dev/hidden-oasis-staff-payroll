@@ -1,0 +1,26 @@
+HIDDEN OASIS STAFF & PAYROLL TRAINING
+
+1. Mac: extract the ZIP, copy Hidden Oasis Staff Training.app to Applications,
+   then open it. Windows: extract the whole ZIP into its own folder and open
+   Hidden Oasis Staff Training.exe. Keep StaffTrainingRuntime beside the EXE.
+2. The launcher opens Training home in your browser. Keep the launcher open.
+3. Create your training learner name and a PIN of six or more digits.
+   Choose the role your trainer assigns. Use Resume learning next time.
+4. Start a lesson. Read Your lesson, then minimize the coach while using
+   the real Staff screens. Reopen it to check your saved work.
+5. Finish your role's lessons and independent check, then ask your trainer
+   to review the evidence. Download your progress report if requested.
+6. Close the training launcher or choose Stop training when finished.
+
+All staff, rates, leave, and payroll in this app are fictional practice.
+Use your training profile, not your live Staff login. Do not import real files.
+Training does not send records to live Staff, Operations, or Accounting.
+No Python, Node, database setup, or internet is required after installation.
+Your saved work stays on this computer. Updating the app keeps that work.
+
+These are test distribution packages, as with the Inventory and Operations
+training apps. Mac packages have a local integrity signature and are not
+Apple-notarized. Windows packages are unsigned. If blocked, ask your trainer
+to follow the Trainer guide.
+
+Trainer instructions: Trainer/TRAINER-GUIDE.txt
