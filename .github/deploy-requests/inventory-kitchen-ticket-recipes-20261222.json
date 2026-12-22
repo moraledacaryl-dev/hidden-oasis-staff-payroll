@@ -1,0 +1,5 @@
+{
+  "target": "inventory-production",
+  "release_sha": "97cde535d81485950cddf80629a3c0b841c1eabf",
+  "purpose": "Read-only kitchen ticket recipe source and owner-managed exact SKU links."
+}
