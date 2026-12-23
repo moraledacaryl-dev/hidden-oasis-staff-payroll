@@ -1,0 +1,9 @@
+{
+  "target": "operations-recovered-publisher-production",
+  "accounting_sha": "a117740c207a16957168477ace41bac3981cae5b",
+  "inventory_sha": "22a25fe3f4e31413919ec64f831828767bf4cc63",
+  "operations_sha": "f79bf27404cbaba848344e890e66991551d1e095",
+  "purpose": "Enable the previously reviewed reference-only publisher for owner-approved staff-purchase evidence on the exact healthy recovered releases. No payment, ledger entry, payable, expense, or stock movement is authorized.",
+  "financial_data_changes_authorized": false,
+  "enable_reference_only_publisher": true
+}
