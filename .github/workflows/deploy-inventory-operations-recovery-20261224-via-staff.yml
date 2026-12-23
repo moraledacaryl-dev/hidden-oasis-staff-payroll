@@ -1,0 +1,190 @@
+name: Verified Inventory recovery then Operations release via Staff
+
+# One-time, exact SHA release. Request must be separately added after review.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/inventory-operations-recovery-20261224.json'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    outputs:
+      inventory_sha: ${{ steps.exact.outputs.inventory_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - id: exact
+        name: Verify explicit request and each current exact main quality gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+          ACCOUNTING_SHA: a117740c207a16957168477ace41bac3981cae5b
+          EXPECTED_INVENTORY_TREE: 39d9af6a954b8c4e3084b49a1fd5e62e7778ac0b
+          OPERATIONS_SHA: 0cef86e5715fbc1f3af790baa2448d7cddb6d4fc
+        run: |
+          set -euo pipefail
+          request=".github/deploy-requests/inventory-operations-recovery-20261224.json"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" -- "$request" | grep -Fx "$request" >/dev/null
+          test "$(jq -er .target "$request")" = inventory-operations-recovery-production
+          test "$(jq -er .accounting_sha "$request")" = "$ACCOUNTING_SHA"
+          INVENTORY_SHA="$(jq -er .inventory_sha "$request")"
+          [[ "$INVENTORY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(gh api "repos/moraledacaryl-dev/inventory-procurement/git/commits/$INVENTORY_SHA" --jq .tree.sha)" = "$EXPECTED_INVENTORY_TREE"
+          test "$(jq -er .operations_sha "$request")" = "$OPERATIONS_SHA"
+          jq -e '.financial_data_changes_authorized == false and .provision_scoped_config_authorized == false and .enable_reference_only_publisher == false' "$request" >/dev/null
+          verify() {
+            local repo="$1" sha="$2"; shift 2
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$sha"
+            local runs
+            runs="$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=push&per_page=100")"
+            local name
+            for name in "$@"; do
+              jq -e --arg name "$name" --arg sha "$sha" '
+                [.workflow_runs[] | select(.name==$name and .head_sha==$sha and .head_branch=="main" and .event=="push")]
+                | sort_by((.run_started_at // .created_at),.id,(.run_attempt//1)) | last
+                | .status=="completed" and .conclusion=="success"
+              ' <<<"$runs" >/dev/null
+              echo "QUALITY GATE PASS: $repo $name"
+            done
+          }
+          verify moraledacaryl-dev/accounting-program-online "$ACCOUNTING_SHA" 'CI' # Canonical Accounting dispatch requires CI; DR/smoke workflows are path-scoped and unchanged.
+          verify moraledacaryl-dev/inventory-procurement "$INVENTORY_SHA" 'CI' 'Browser Acceptance' 'Resilience Assurance' 'Deployment Validation' 'Native Deployment Validation' 'Visual Certification'
+          verify moraledacaryl-dev/operations-command-center "$OPERATIONS_SHA" 'Verify' 'Security Audit'
+          echo "inventory_sha=$INVENTORY_SHA" >> "$GITHUB_OUTPUT"
+  recover-inventory:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 55
+    steps:
+      - name: Recover only Inventory through canonical verified release
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        env:
+          ACCOUNTING_SHA: a117740c207a16957168477ace41bac3981cae5b
+          INVENTORY_SHA: ${{ needs.certify.outputs.inventory_sha }}
+          OPERATIONS_SHA: 0cef86e5715fbc1f3af790baa2448d7cddb6d4fc
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          envs: ACCOUNTING_SHA,INVENTORY_SHA,OPERATIONS_SHA
+          command_timeout: 45m
+          script: |
+            set -euo pipefail
+            helper="$(mktemp /tmp/hiddenoasis-inventory-recovery.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'RECOVERY'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            ACCOUNTING_SHA="$1"; INVENTORY_SHA="$2"; OPERATIONS_SHA="$3"
+            [[ "$ACCOUNTING_SHA" == a117740c207a16957168477ace41bac3981cae5b && "$OPERATIONS_SHA" == 0cef86e5715fbc1f3af790baa2448d7cddb6d4fc && "$INVENTORY_SHA" =~ ^[0-9a-f]{40}$ ]]
+            ACCT=/opt/accounting-program-online
+            INV=/opt/inventory-procurement-online
+            OPS=/root/repos/operations-command-center
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            for app in "$ACCT" "$INV" "$OPS"; do git -C "$app" fetch --no-tags origin main; done
+            test "$(git -C "$ACCT" rev-parse origin/main)" = "$ACCOUNTING_SHA"
+            test "$(git -C "$INV" rev-parse origin/main)" = "$INVENTORY_SHA"
+            test "$(git -C "$INV" rev-parse "$INVENTORY_SHA^{tree}")" = 39d9af6a954b8c4e3084b49a1fd5e62e7778ac0b
+            test "$(git -C "$OPS" rev-parse origin/main)" = "$OPERATIONS_SHA"
+            test "$(readlink -f /opt/accounting-current)" = "/opt/accounting-releases/$ACCOUNTING_SHA"
+            curl -fsS http://127.0.0.1:8000/healthz >/dev/null
+            test -z "$(git -C "$INV" status --porcelain --untracked-files=no)"
+            work="$(mktemp -d /tmp/hiddenoasis-inventory-recovery-exact.XXXXXXXX)"
+            trap 'rm -rf "$work"' EXIT
+            git -C "$OPS" show "$OPERATIONS_SHA:scripts/provision_scoped_integrations.py" > "$work/provision_scoped_integrations.py"
+            # READ ONLY: existing pair credentials and exact Accounting manifest, no --apply.
+            python3 "$work/provision_scoped_integrations.py" --operations-sha "$OPERATIONS_SHA" --inventory-sha "$INVENTORY_SHA" --accounting-sha "$ACCOUNTING_SHA"
+            git -C "$INV" show "$INVENTORY_SHA:deploy/release-native.sh" > "$work/inventory-release-native.sh"
+            chmod 0700 "$work/inventory-release-native.sh"
+            bash "$work/inventory-release-native.sh" "$INVENTORY_SHA"
+            test "$(git -C "$INV" rev-parse HEAD)" = "$INVENTORY_SHA"
+            curl -fsS http://127.0.0.1:8300/api/v1/ready >/dev/null
+            python3 "$INV/deploy/verify-frontend-assets.py" https://inventory.hiddenoasis.app/login
+            echo "INVENTORY_RECOVERY_RELEASE_PASS sha=$INVENTORY_SHA"
+            RECOVERY
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              bash "$helper" "$ACCOUNTING_SHA" "$INVENTORY_SHA" "$OPERATIONS_SHA"
+            else
+              sudo -n bash "$helper" "$ACCOUNTING_SHA" "$INVENTORY_SHA" "$OPERATIONS_SHA"
+            fi
+  release-operations:
+    needs: [certify, recover-inventory]
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 55
+    steps:
+      - name: Activate only Operations after Inventory exact recovery
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        env:
+          ACCOUNTING_SHA: a117740c207a16957168477ace41bac3981cae5b
+          INVENTORY_SHA: ${{ needs.certify.outputs.inventory_sha }}
+          OPERATIONS_SHA: 0cef86e5715fbc1f3af790baa2448d7cddb6d4fc
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          envs: ACCOUNTING_SHA,INVENTORY_SHA,OPERATIONS_SHA
+          command_timeout: 45m
+          script: |
+            set -euo pipefail
+            helper="$(mktemp /tmp/hiddenoasis-operations-recovery.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'RECOVERY'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            ACCOUNTING_SHA="$1"; INVENTORY_SHA="$2"; OPERATIONS_SHA="$3"
+            [[ "$ACCOUNTING_SHA" == a117740c207a16957168477ace41bac3981cae5b && "$OPERATIONS_SHA" == 0cef86e5715fbc1f3af790baa2448d7cddb6d4fc && "$INVENTORY_SHA" =~ ^[0-9a-f]{40}$ ]]
+            ACCT=/opt/accounting-program-online
+            INV=/opt/inventory-procurement-online
+            OPS=/root/repos/operations-command-center
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            for app in "$ACCT" "$INV" "$OPS"; do git -C "$app" fetch --no-tags origin main; done
+            test "$(git -C "$ACCT" rev-parse origin/main)" = "$ACCOUNTING_SHA"
+            test "$(git -C "$INV" rev-parse origin/main)" = "$INVENTORY_SHA"
+            test "$(git -C "$INV" rev-parse "$INVENTORY_SHA^{tree}")" = 39d9af6a954b8c4e3084b49a1fd5e62e7778ac0b
+            test "$(git -C "$OPS" rev-parse origin/main)" = "$OPERATIONS_SHA"
+            test "$(readlink -f /opt/accounting-current)" = "/opt/accounting-releases/$ACCOUNTING_SHA"
+            test "$(git -C "$INV" rev-parse HEAD)" = "$INVENTORY_SHA"
+            curl -fsS http://127.0.0.1:8000/healthz >/dev/null
+            curl -fsS http://127.0.0.1:8300/api/v1/ready >/dev/null
+            python3 "$INV/deploy/verify-frontend-assets.py" https://inventory.hiddenoasis.app/login
+            work="$(mktemp -d /tmp/hiddenoasis-operations-exact.XXXXXXXX)"
+            trap 'rm -rf "$work"' EXIT
+            for name in provision_scoped_integrations.py deploy_production.sh deploy_preflight.sh; do
+              git -C "$OPS" show "$OPERATIONS_SHA:scripts/$name" > "$work/$name"
+            done
+            python3 "$work/provision_scoped_integrations.py" --operations-sha "$OPERATIONS_SHA" --inventory-sha "$INVENTORY_SHA" --accounting-sha "$ACCOUNTING_SHA"
+            chmod 0700 "$work"/*
+            bash "$work/deploy_production.sh" "$OPERATIONS_SHA"
+            test "$(readlink -f /opt/operations-command-center/current)" = "/opt/operations-command-center/releases/$OPERATIONS_SHA"
+            curl -fLsS --max-time 25 https://operations.hiddenoasis.app/login -o /dev/null
+            echo "OPERATIONS_CONNECTED_RELEASE_PASS sha=$OPERATIONS_SHA"
+            echo "CONNECTED_WORKFLOWS_PRODUCTION_RELEASES_PASS; REFERENCE_ONLY_PUBLISHER_NOT_ENABLED"
+            RECOVERY
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              bash "$helper" "$ACCOUNTING_SHA" "$INVENTORY_SHA" "$OPERATIONS_SHA"
+            else
+              sudo -n bash "$helper" "$ACCOUNTING_SHA" "$INVENTORY_SHA" "$OPERATIONS_SHA"
+            fi
