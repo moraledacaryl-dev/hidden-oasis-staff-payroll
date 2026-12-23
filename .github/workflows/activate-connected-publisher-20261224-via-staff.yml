@@ -1,0 +1,107 @@
+name: Verified staff purchase reference publisher activation
+
+# One-time, exact SHA release. Request must be separately added after review.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/connected-publisher-20261224.json'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-publisher-production-release
+  cancel-in-progress: false
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - name: Verify explicit request and each current exact main quality gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+          ACCOUNTING_SHA: a117740c207a16957168477ace41bac3981cae5b
+          INVENTORY_SHA: 8c6c2e2de90d2bdd793061a84b8b52aa3036f6bf
+          OPERATIONS_SHA: 0cef86e5715fbc1f3af790baa2448d7cddb6d4fc
+        run: |
+          set -euo pipefail
+          request=".github/deploy-requests/connected-publisher-20261224.json"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" -- "$request" | grep -Fx "$request" >/dev/null
+          test "$(jq -er .target "$request")" = connected-publisher-production
+          test "$(jq -er .accounting_sha "$request")" = "$ACCOUNTING_SHA"
+          test "$(jq -er .inventory_sha "$request")" = "$INVENTORY_SHA"
+          test "$(jq -er .operations_sha "$request")" = "$OPERATIONS_SHA"
+          jq -e '.financial_data_changes_authorized == false and .enable_reference_only_publisher == true' "$request" >/dev/null
+          verify() {
+            local repo="$1" sha="$2"; shift 2
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$sha"
+            local runs
+            runs="$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=push&per_page=100")"
+            local name
+            for name in "$@"; do
+              jq -e --arg name "$name" --arg sha "$sha" '
+                [.workflow_runs[] | select(.name==$name and .head_sha==$sha and .head_branch=="main" and .event=="push")]
+                | sort_by((.run_started_at // .created_at),.id,(.run_attempt//1)) | last
+                | .status=="completed" and .conclusion=="success"
+              ' <<<"$runs" >/dev/null
+              echo "QUALITY GATE PASS: $repo $name"
+            done
+          }
+          verify moraledacaryl-dev/accounting-program-online "$ACCOUNTING_SHA" 'CI' # Canonical Accounting dispatch requires CI; DR/smoke workflows are path-scoped and unchanged.
+          verify moraledacaryl-dev/inventory-procurement "$INVENTORY_SHA" 'CI' 'Browser Acceptance' 'Resilience Assurance' 'Deployment Validation' 'Native Deployment Validation' 'Visual Certification'
+          verify moraledacaryl-dev/operations-command-center "$OPERATIONS_SHA" 'Verify' 'Security Audit'
+  activate-publisher:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - name: Authorize reference-only timer on the exact active healthy releases
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        env:
+          ACCOUNTING_SHA: a117740c207a16957168477ace41bac3981cae5b
+          INVENTORY_SHA: 8c6c2e2de90d2bdd793061a84b8b52aa3036f6bf
+          OPERATIONS_SHA: 0cef86e5715fbc1f3af790baa2448d7cddb6d4fc
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          envs: ACCOUNTING_SHA,INVENTORY_SHA,OPERATIONS_SHA
+          command_timeout: 12m
+          script: |
+            set -euo pipefail
+            helper="$(mktemp /tmp/hiddenoasis-publisher.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'RELEASE'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            ACCOUNTING_SHA="$1"; INVENTORY_SHA="$2"; OPERATIONS_SHA="$3"
+            [[ "$ACCOUNTING_SHA" == a117740c207a16957168477ace41bac3981cae5b && "$INVENTORY_SHA" == 8c6c2e2de90d2bdd793061a84b8b52aa3036f6bf && "$OPERATIONS_SHA" == 0cef86e5715fbc1f3af790baa2448d7cddb6d4fc ]]
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            authorizer=/opt/operations-command-center/current/scripts/authorize_staff_purchase_publisher.py
+            python3 "$authorizer" --operations-sha "$OPERATIONS_SHA" --inventory-sha "$INVENTORY_SHA" --accounting-sha "$ACCOUNTING_SHA" --install-units
+            systemctl daemon-reload
+            python3 "$authorizer" --operations-sha "$OPERATIONS_SHA" --inventory-sha "$INVENTORY_SHA" --accounting-sha "$ACCOUNTING_SHA" --authorize
+            runuser -u operations -- test -r /etc/hiddenoasis/operations-staff-purchase-publisher.enabled
+            runuser -u operations -- test -x /opt/operations-command-center/current/backend/.venv/bin/python
+            systemctl start operations-staff-purchase-publisher.service
+            test "$(systemctl show operations-staff-purchase-publisher.service -p Result --value)" = success
+            systemctl enable --now operations-staff-purchase-publisher.timer
+            systemctl is-active --quiet operations-staff-purchase-publisher.timer
+            echo "SCOPED_REFERENCE_ONLY_PUBLISHER_TIMER_PASS"
+            RELEASE
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              bash "$helper" "$ACCOUNTING_SHA" "$INVENTORY_SHA" "$OPERATIONS_SHA"
+            else
+              sudo -n bash "$helper" "$ACCOUNTING_SHA" "$INVENTORY_SHA" "$OPERATIONS_SHA"
+            fi
