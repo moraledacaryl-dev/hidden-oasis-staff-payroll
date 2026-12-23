@@ -1,0 +1,10 @@
+{
+  "target": "inventory-operations-recovery-production",
+  "accounting_sha": "a117740c207a16957168477ace41bac3981cae5b",
+  "inventory_sha": "22a25fe3f4e31413919ec64f831828767bf4cc63",
+  "operations_sha": "0cef86e5715fbc1f3af790baa2448d7cddb6d4fc",
+  "purpose": "Urgently restore the Inventory frontend using the verified staged-build fix; release Operations only after exact healthy Inventory and Accounting checks.",
+  "financial_data_changes_authorized": false,
+  "provision_scoped_config_authorized": false,
+  "enable_reference_only_publisher": false
+}
