@@ -1,0 +1,7 @@
+{
+  "release_sha": "136037dafe96ab10d9b708c43ffe1859668654e3",
+  "target_environment": "production",
+  "source_pull_request": 238,
+  "purpose": "Owner-approved first-login password change for new/reset staff accounts only; verified source validation dependency repair",
+  "financial_data_changes_authorized": false
+}
