@@ -1,0 +1,6 @@
+{
+  "target": "pos-production",
+  "release_sha": "eb0cf78042132c064c1adbc2e75f190b15082c7b",
+  "purpose": "Verified kitchen ticket order preservation, idempotent cashier recovery, station and tablet workflow safeguards.",
+  "financial_data_changes_authorized": false
+}
