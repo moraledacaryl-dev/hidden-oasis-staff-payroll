@@ -1,0 +1,7 @@
+{
+  "release_sha": "0065bb23359dca340f1cd354b1cfeb83686ce0c4",
+  "target_environment": "production",
+  "source_pull_request": 239,
+  "purpose": "Owner-approved first-login password safeguards; verified additive migration preflight and postactivation schema certification",
+  "financial_data_changes_authorized": false
+}
