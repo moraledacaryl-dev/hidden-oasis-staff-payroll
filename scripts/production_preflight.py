@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import argparse
 import importlib
 import json
 import os
@@ -18,7 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.backups import backup_path, list_backups, verify_backup
-from core.db import MIGRATIONS
+from scripts.schema_release_gate import check_migration_schema, readonly_connection
 from core.offsite_backups import verify_offsite_copy
 from core.runtime_guard import validate_runtime_environment
 
@@ -224,14 +225,8 @@ def check_backup_recovery() -> int:
     return failures
 
 
-def check_schema_and_outbox(conn: sqlite3.Connection) -> int:
-    failures = 0
-    expected_versions = {int(version) for version, _, _ in MIGRATIONS}
-    applied_versions = {
-        int(row[0])
-        for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
-    }
-    failures += print_status(expected_versions.issubset(applied_versions), f"schema migrations current through {max(expected_versions)}")
+def check_schema_and_outbox(conn: sqlite3.Connection, *, rehearse_pending_v8: bool = False) -> int:
+    failures = check_migration_schema(conn, rehearse_pending_v8=rehearse_pending_v8)
 
     if not table_exists(conn, "integration_outbox"):
         return failures + print_status(False, "integration_outbox table exists")
@@ -268,6 +263,13 @@ def check_schema_and_outbox(conn: sqlite3.Connection) -> int:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--rehearse-pending-v8",
+        action="store_true",
+        help="Before rolling out this release only, rehearse exact additive migration 8 on a memory snapshot.",
+    )
+    args = parser.parse_args()
     failures = 0
     db = DB.expanduser().resolve()
     failures += print_status(db.exists(), f"database exists: {db}")
@@ -292,7 +294,7 @@ def main() -> int:
     if not db.exists():
         return failures
 
-    conn = sqlite3.connect(db)
+    conn = readonly_connection(db)
     try:
         integrity = conn.execute("PRAGMA integrity_check").fetchone()
         quick = conn.execute("PRAGMA quick_check").fetchone()
@@ -310,7 +312,7 @@ def main() -> int:
             """
         ).fetchone()[0]
         failures += print_status(int(plaintext_mfa or 0) == 0, "no plaintext MFA secrets")
-        failures += check_schema_and_outbox(conn)
+        failures += check_schema_and_outbox(conn, rehearse_pending_v8=args.rehearse_pending_v8)
 
         exact_duplicate_groups = conn.execute(
             """

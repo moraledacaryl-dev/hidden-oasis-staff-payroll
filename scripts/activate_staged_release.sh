@@ -248,6 +248,10 @@ rollback() {
   || { echo "Fatal: standalone server missing from staged release" >&2; exit 1; }
 [[ -f "$APP_ROOT/deployment/$WEB_SERVICE" ]] \
   || { echo "Fatal: canonical web unit missing" >&2; exit 1; }
+[[ -x "$RELEASE_DIR/.venv-api/bin/python" && -f "$RELEASE_DIR/scripts/schema_release_gate.py" ]] \
+  || { echo "Fatal: staged schema gate missing" >&2; exit 1; }
+[[ -v STAFF_PAYROLL_DB_PATH && "$STAFF_PAYROLL_DB_PATH" == /var/lib/hiddenoasis/staff-payroll/* && -f "$STAFF_PAYROLL_DB_PATH" ]] \
+  || { echo "Fatal: canonical production database path unavailable; use deploy_production.sh" >&2; exit 1; }
 
 if [[ -f "$WEB_UNIT_PATH" ]]; then
   WEB_UNIT_BACKUP="$(mktemp /run/staff-payroll-web.service.before.XXXXXX)"
@@ -317,6 +321,15 @@ if legacy_unit_exists "$LEGACY_WEB_SERVICE" && systemctl is-active --quiet "$LEG
 fi
 if legacy_unit_exists "$LEGACY_API_SERVICE" && systemctl is-active --quiet "$LEGACY_API_SERVICE"; then
   echo "Fatal: deprecated API service is active after activation: $LEGACY_API_SERVICE" >&2
+  rollback 1
+fi
+
+# API startup applies the additive migration. Certify the exact ledger and
+# schema from the staged release before marking it deployed. Failure uses
+# the existing runtime rollback; the previous release tolerates this
+# backwards-compatible column, and no database snapshot is restored over
+# transactions that may have arrived during cutover.
+if ! "$RELEASE_DIR/.venv-api/bin/python" "$RELEASE_DIR/scripts/schema_release_gate.py"; then
   rollback 1
 fi
 

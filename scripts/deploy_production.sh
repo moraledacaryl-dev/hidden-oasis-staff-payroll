@@ -126,7 +126,7 @@ env \
   -u STAFF_PAYROLL_MFA_KEY \
   STAFF_PAYROLL_ENV=test \
   "$SOURCE_PYTHON" -W error::UserWarning -m unittest discover -v
-"$SOURCE_PYTHON" scripts/production_preflight.py
+"$SOURCE_PYTHON" scripts/production_preflight.py --rehearse-pending-v8
 if "$SOURCE_PYTHON" -m pip_audit --version >/dev/null 2>&1; then
   "$SOURCE_PYTHON" -m pip_audit
 fi

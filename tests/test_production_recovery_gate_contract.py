@@ -29,8 +29,10 @@ class ProductionRecoveryGateContractTests(unittest.TestCase):
 
     def test_preflight_checks_schema_and_outbox_thresholds(self) -> None:
         source = Path("scripts/production_preflight.py").read_text(encoding="utf-8")
-        self.assertIn("from core.db import MIGRATIONS", source)
-        self.assertIn("schema migrations current through", source)
+        gate = Path("scripts/schema_release_gate.py").read_text(encoding="utf-8")
+        self.assertIn("from core.db import MIGRATIONS", gate)
+        self.assertIn("schema migrations current through", gate)
+        self.assertIn("failures = check_migration_schema(conn, rehearse_pending_v8=rehearse_pending_v8)", source)
         self.assertIn("STAFF_PAYROLL_MAX_ACTIVE_OUTBOX_AGE_MINUTES", source)
         self.assertIn("STAFF_PAYROLL_MAX_DEAD_LETTERS", source)
         self.assertIn('"Pending", "Retry", "Processing", "Ready", "Error"', source)
