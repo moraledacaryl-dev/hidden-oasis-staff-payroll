@@ -71,13 +71,22 @@ export async function Shell({
   children,
   allowedRoles = ["owner"],
   allowAccountSetup = false,
+  allowPasswordSetup = false,
 }: {
   children: React.ReactNode;
   allowedRoles?: RoleKey[];
   allowAccountSetup?: boolean;
+  allowPasswordSetup?: boolean;
 }) {
   const session = await currentSession();
   if (!session) redirect("/login");
+  if (!session.is_impersonating && session.password_change_required) {
+    if (!allowPasswordSetup) redirect("/settings/password");
+    return <main className="page" style={{maxWidth:560,margin:"2rem auto",padding:"1rem"}}>
+      <header className="page-header"><div><span className="eyebrow">Hidden Oasis · Account setup</span><h1>Create your personal password</h1><p>Before starting your shift, replace the temporary password given to you. Choose a private password of at least 12 characters.</p></div></header>
+      {children}<LogoutButton />
+    </main>;
+  }
   if (!session.is_impersonating && !allowAccountSetup && session.mfa_setup_required) redirect("/settings/security");
 
   const role = session.role_key;

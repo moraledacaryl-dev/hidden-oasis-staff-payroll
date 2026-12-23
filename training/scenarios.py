@@ -136,6 +136,13 @@ def seed(ident, rule, d):
                   shift_date,start_time,end_time,position,department,break_minutes,status,source)
                   SELECT ?,id,employee_id,shift_date,start_time,end_time,position,department,break_minutes,'Published',source
                   FROM scheduled_shifts WHERE shift_date=?""", (d["week"], d["wed"]))
+            if rule == "cash_past_release":
+                c.execute("""INSERT INTO cash_advances(employee_id,request_date,advance_date,amount,reason,status,
+                   repayment_method,deduction_per_payroll,repayment_per_cutoff,ledger_opening_balance,
+                   remaining_balance,outstanding_balance,release_confirmation_required,approved_by,
+                   approved_by_user_id,approved_by_name,approved_at,created_at)
+                   VALUES(1,?,?,500,'Training prior handover','Partially Paid','Payroll deduction',100,100,400,
+                   400,400,1,'Training Owner',1,'Training Owner',?,?)""", (d["past_week"],d["past_week"],stamp,stamp))
             if rule in {"cash_release", "final_owner"}:
                 c.execute("""INSERT INTO cash_advances(employee_id,request_date,advance_date,amount,reason,status,
                    repayment_method,deduction_per_payroll,repayment_per_cutoff,ledger_opening_balance,
@@ -266,6 +273,10 @@ def checks(exercise):
             check("Review note retained", "SELECT COUNT(*)>=1 FROM audit_logs WHERE details LIKE '%Training coverage confirmed%'")
         elif rule == "cash_request": cash_request()
         elif rule == "cash_release": released()
+        elif rule == "cash_past_release":
+            check("Past handover recorded with actual date and evidence; outstanding remains ₱400", """SELECT COUNT(*)=1 FROM cash_advances WHERE employee_id=1 AND amount=500 AND ledger_opening_balance=400 AND remaining_balance=400 AND outstanding_balance=400 AND released_at=? AND historical_release_reason='Training past handover verified' AND status='Partially Paid'""", (d["past_day"],))
+            check("Exactly one source audit event, no new repayment", "SELECT COUNT(*)=1 FROM cash_advance_lifecycle_events WHERE cash_advance_id=1 AND reason LIKE 'Past release recorded%'")
+            check("No new repayment was posted", "SELECT COUNT(*)=0 FROM cash_advance_repayments WHERE cash_advance_id=1")
         elif rule == "draft": draft()
         elif rule == "submit_review":
             check("Payroll-prepared draft is For Owner Review, without approval or payment", "SELECT COUNT(*)=1 FROM payroll_runs WHERE id=1 AND status='For Owner Review' AND prepared_by='Training Payroll' AND approved_at IS NULL AND paid_at IS NULL")

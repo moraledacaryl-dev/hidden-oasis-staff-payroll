@@ -43,6 +43,7 @@ type Advance = {
   release_confirmation_required?: number | null;
   released_at?: string | null;
   release_method?: string | null;
+  historical_release_reason?: string | null;
   status: string;
   reason?: string | null;
   repayments?: Repayment[];
@@ -238,7 +239,9 @@ export default async function CashAdvancesPage({
           {item.reason ? <div className="cash-reason"><span>Reason</span><p>{item.reason}</p></div> : null}
           {item.released_at ? (
             <div className="cash-reason"><span>Funds issued</span>
-              <p>{formatDate(item.released_at)} · {item.release_method || "Method not recorded"} · Accounting handoff is not proof of journal posting</p>
+              {item.historical_release_reason
+                ? <p>{formatDate(item.released_at)} · Past release recorded in Staff only. {item.historical_release_reason}</p>
+                : <p>{formatDate(item.released_at)} · {item.release_method || "Method not recorded"} · Accounting handoff is not proof of journal posting</p>}
             </div>
           ) : Number(item.release_confirmation_required || 0) === 1 ? (
             <p className="cash-handoff-warning">Cash release has not been separately confirmed. A payroll deduction can be planned in Draft and will be recorded as a repayment only when payroll is Paid. Verify the employee actually received the original advance before deducting wages. Manual repayments still require confirmed release.</p>
@@ -250,8 +253,12 @@ export default async function CashAdvancesPage({
           ) : null}
           <div className="cash-card-footer">
             <div className="cash-primary-actions">
-              {canEditExisting && Number(item.release_confirmation_required || 0) === 1 && !item.released_at && item.status === "Active" ? (
-                <ConfirmCashAdvanceRelease advanceId={item.id} employeeName={item.full_name || "employee"} amount={original} advanceDate={item.advance_date} />
+              {Number(item.release_confirmation_required || 0) === 1 && !item.released_at ? (
+                repaid > 0 && isOwner && (activeStatuses.has(item.status) || item.status === "Fully Paid") ? (
+                  <ConfirmCashAdvanceRelease advanceId={item.id} employeeName={item.full_name || "employee"} amount={original} advanceDate={item.advance_date} historical />
+                ) : repaid <= 0 && canEditExisting && item.status === "Active" ? (
+                  <ConfirmCashAdvanceRelease advanceId={item.id} employeeName={item.full_name || "employee"} amount={original} advanceDate={item.advance_date} />
+                ) : null
               ) : null}
               {canEditExisting && item.status !== "Cancelled" &&
               (Number(item.release_confirmation_required || 0) !== 1 || item.released_at) ? (

@@ -41,6 +41,13 @@ class Start(BaseModel):
     restart: bool = False
 
 
+class VideoCheck(BaseModel):
+    lesson_id: str = Field(max_length=80)
+    revision: str = Field(max_length=64)
+    action: Literal["acknowledge","check"]
+    answers: list[str] = Field(default_factory=list,max_length=2)
+
+
 class Work(BaseModel):
     exercise_id: str = Field(min_length=32, max_length=32)
     answer: int | None = Field(default=None, ge=0, le=10)
@@ -71,11 +78,45 @@ router = APIRouter(prefix="/api/v1/training")
 def catalogue_view(x_training_profile: str | None = Header(default=None)):
     p = store.learner(x_training_profile)
     dates = scenarios.dates_today()
-    return {"environment": "isolated-training", "version": catalogue.VERSION,
+    return {"environment": "isolated-training", "version": catalogue.VERSION,"videos":media_registry().videos(),
             "paths": catalogue.PATHS,
             "lessons": [catalogue.public(l, dates) for l in catalogue.ALL],
             "learner": {"name": p["name"], "path": p["path"]} if p else None,
             "progress": store.progress(p["id"]) if p else {}}
+
+
+def media_registry():
+    from training.prelesson import Prelesson
+    return Prelesson(root(),catalogue.BY_ID,store.connection)
+
+
+def assigned_video(token,lesson_id):
+    p=person(token)
+    lesson=catalogue.BY_ID.get(lesson_id)
+    if not lesson or p["path"] not in lesson["paths"]:
+        raise HTTPException(404,"This lesson is outside your assigned path.")
+    return p
+
+
+@router.get("/video")
+def video(lesson_id: str, rev: str, x_training_profile: str | None = Header(default=None)):
+    assigned_video(x_training_profile,lesson_id)
+    return media_registry().video(lesson_id,rev)
+
+
+@router.get("/prelesson")
+def prelesson_state(lesson_id: str, rev: str,x_training_profile: str | None = Header(default=None)):
+    p=assigned_video(x_training_profile,lesson_id)
+    return media_registry().state(p["id"],p["path"],lesson_id,rev)
+
+
+@router.post("/prelesson")
+def prelesson_check(payload: VideoCheck,x_training_profile: str | None = Header(default=None)):
+    p=assigned_video(x_training_profile,payload.lesson_id)
+    registry=media_registry()
+    args=(p["id"],p["path"],payload.lesson_id,payload.revision)
+    if payload.action=="acknowledge":return registry.acknowledge(*args)
+    return registry.check(*args,payload.answers)
 
 
 @router.post("/profile")
@@ -114,6 +155,7 @@ def start(payload: Start, x_training_profile: str | None = Header(default=None))
     lesson = catalogue.BY_ID.get(payload.lesson_id)
     if not lesson or p["path"] not in lesson["paths"]:
         raise HTTPException(404, "That lesson is not in your assigned path.")
+    media_registry().require(p["id"],p["path"],lesson["id"])
     # Independent check requires completion of the guided path first.
     if lesson["final"]:
         progress = store.progress(p["id"])

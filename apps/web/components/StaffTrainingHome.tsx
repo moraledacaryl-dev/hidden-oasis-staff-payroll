@@ -1,10 +1,11 @@
 "use client";
 import Link from "next/link";
+import StaffVideoPrelesson from "./StaffVideoPrelesson";
 import { useCallback, useEffect, useState } from "react";
 import { BookOpen, Check, ChevronRight, GraduationCap, ShieldCheck, Users } from "lucide-react";
 import { downloadTrainingReport, trainingRequest, type TrainingExercise, type TrainingLesson, type TrainingReport } from "@/lib/staff-training";
 
-type Catalogue = { version: string; paths: Record<string, string>; lessons: TrainingLesson[];
+type Catalogue = { version: string; videos?: Record<string,{revision:string}>; paths: Record<string, string>; lessons: TrainingLesson[];
   learner: { name: string; path: string } | null; progress: Record<string, { passed: number; attempts: number }> };
 
 export function StaffTrainingHome() {
@@ -14,6 +15,8 @@ export function StaffTrainingHome() {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [module, setModule] = useState("All lessons");
+  const [videoLesson,setVideoLesson]=useState<TrainingLesson|null>(null);
+  const [refresher,setRefresher]=useState("");
   const refresh = useCallback(async () => {
     const next = await trainingRequest<Catalogue>("catalogue");
     setData(next);
@@ -33,7 +36,7 @@ export function StaffTrainingHome() {
     setBusy(id); setError("");
     try {
       const next = await trainingRequest<TrainingExercise>("start", { lesson_id: id });
-      sessionStorage.setItem("staff-training-coach-open", "1");
+      sessionStorage.setItem("staff-training-coach-open", data?.videos?.[id] ? "0" : "1");
       window.location.assign(next.lesson.route);
     } catch (e) { setError((e as Error).message); setBusy(""); }
   }
@@ -56,11 +59,12 @@ export function StaffTrainingHome() {
       <aside className="tr-course-sidebar"><section className="tr-panel"><span className="tr-eyebrow">Your learning path</span><h2>{data.learner.name}</h2><p>{data.paths[data.learner.path]}</p><div className="tr-progress"><span style={{ width: `${report ? report.passed / report.required * 100 : 0}%` }} /></div><strong>{report?.passed || 0} of {report?.required || lessons.length} lessons passed</strong><p className="tr-small">{report?.trainer_signed_off ? "Trainer sign-off recorded for this evidence." : "Trainer review follows your independent check."}</p><nav aria-label="Lesson modules"><button aria-current={module === "All lessons" ? "page" : undefined} onClick={() => setModule("All lessons")}>All lessons</button>{modules.map(m => <button key={m} aria-current={module === m ? "page" : undefined} onClick={() => setModule(m)}>{m}</button>)}</nav>
         <button className="tr-secondary" disabled={!report} onClick={() => report && downloadTrainingReport(report)}>Download progress report</button><button className="tr-text-link" onClick={() => void trainingRequest("logout", {}).then(refresh).catch(e => setError(e.message))}>Switch learner</button>
       </section></aside>
-      <section className="tr-lessons"><header><span className="tr-eyebrow">Your next useful skill</span><h2>{module}</h2><p>Every lesson keeps its own practice records. Resume anytime, or start a fresh case from the lesson coach.</p></header>
+      <section className="tr-lessons">{videoLesson&&data.videos?.[videoLesson.id]&&<div><button className="tr-secondary" onClick={()=>setVideoLesson(null)}>Back to lessons</button><StaffVideoPrelesson key={videoLesson.id+data.videos[videoLesson.id].revision} lesson={videoLesson} video={data.videos[videoLesson.id]} onReady={()=>void start(videoLesson.id)}/></div>}<header><span className="tr-eyebrow">Your next useful skill</span><h2>{module}</h2><p>Approved video lessons require the knowledge check before practice. For lessons without published video, use the guided exercise with your trainer. Every lesson keeps its own practice evidence.</p></header>
+        <details className="tr-panel"><summary>Approved video library</summary><p className="tr-small">Watch demonstrations separately for review; library playback does not grade practice.</p>{lessons.some(l=>data.videos?.[l.id])?<><label>Demonstration<select value={refresher} onChange={event=>setRefresher(event.target.value)}><option value="">Select approved video</option>{lessons.filter(l=>data.videos?.[l.id]).map(l=><option key={l.id} value={l.id}>{l.title}</option>)}</select></label>{lessons.some(l=>l.id===refresher)&&data.videos?.[refresher]&&<video controls playsInline preload="metadata" style={{width:"100%",maxHeight:"45vh"}} src={"/api/training/video?lesson_id="+encodeURIComponent(refresher)+"&rev="+encodeURIComponent(data.videos[refresher].revision)} aria-label="Approved staff refresher demonstration"/>}</>:<p>No approved demonstration videos published for this role yet.</p>}</details>
         {modules.filter(m => module === "All lessons" || module === m).map(m => <section key={m} className="tr-module"><h3>{m}</h3>{lessons.filter(l => l.module === m).map(l => {
           const progress = data.progress[l.id];
           const locked = l.final && !prerequisitesPassed;
-          return <article className={`tr-lesson ${progress?.passed ? "tr-passed" : ""}`} key={l.id}><span className="tr-lesson-icon">{progress?.passed ? <Check size={20} /> : <BookOpen size={19} />}</span><div><span className="tr-lesson-status">{progress?.passed ? "Passed" : progress ? "In progress" : l.final ? "Independent check" : "Practice lesson"}</span><h4>{l.title}</h4><p>{locked ? "Finish your practice lessons to unlock this check." : l.final ? "Apply the workflow without guided steps. Tell your trainer if you need help." : `${l.question ? "A real work decision" : "Hands-on practice"} · Practice as ${data.paths[l.role]}`}</p></div><button className="tr-secondary" disabled={Boolean(busy) || locked} onClick={() => void start(l.id)}>{busy === l.id ? "Opening…" : progress ? "Resume" : "Start"}<ChevronRight size={15} /></button></article>;
+          return <article className={`tr-lesson ${progress?.passed ? "tr-passed" : ""}`} key={l.id}><span className="tr-lesson-icon">{progress?.passed ? <Check size={20} /> : <BookOpen size={19} />}</span><div><span className="tr-lesson-status">{progress?.passed ? "Passed" : progress ? "In progress" : l.final ? "Independent check" : "Practice lesson"}</span><h4>{l.title}</h4><p>{locked ? "Finish your practice lessons to unlock this check." : l.final ? "Apply the workflow without guided steps. Tell your trainer if you need help." : `${l.question ? "A real work decision" : "Hands-on practice"} · Practice as ${data.paths[l.role]}`}</p></div><button className="tr-secondary" disabled={Boolean(busy) || locked} onClick={() => data.videos?.[l.id] ? setVideoLesson(l) : void start(l.id)}>{busy === l.id ? "Opening…" : data.videos?.[l.id] ? "Watch / check / practise" : progress ? "Resume" : "Start"}<ChevronRight size={15} /></button></article>;
         })}</section>)}
         {report?.reviews.length ? <section className="tr-panel"><h3>Trainer feedback</h3>{report.reviews.map((r, i) => <div key={i}><strong>{r.decision}</strong><p>{r.note}</p><small>{r.trainer} · {new Date(r.created_at).toLocaleDateString()}</small></div>)}</section> : null}
       </section>

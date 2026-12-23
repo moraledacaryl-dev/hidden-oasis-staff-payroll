@@ -5,7 +5,7 @@ Dates are filled from each saved exercise so updates never move an old task.
 """
 from __future__ import annotations
 
-VERSION = "2026.12.21.1"
+VERSION = "2026.12.24.1"
 PATHS = {
     "staff": "Employee", "supervisor": "General Manager", "payroll": "HR & payroll", "owner": "Owner",
 }
@@ -23,6 +23,10 @@ ALL = [
          "decision", list(PATHS), reminder="Training never sends records to Operations, Accounting, or the live Staff app.",
          question={"prompt": "What should you do?", "options": ["Use only the fictional records and your training profile", "Enter the real login to make practice more realistic", "Import the current payroll file"], "answer": 0,
                    "why": "Use the training profile and fictional records. Real work belongs in the live app after trainer sign-off."}),
+    task("personal-password", "Start here", "Replace the initial password before your shift", "staff", "/me",
+         "Your supervisor gave you an initial password. The live app now requires you to change it before opening your work area.",
+         ["In live Staff, sign in with your assigned initial password and open the required password screen.", "Set your own private password of at least 12 characters, then continue. Keep real credentials out of this training app."],
+         "decision", list(PATHS), question={"prompt":"A coworker offers their account to bypass your password change. What should you do?", "options":["Use their account for this shift","Replace my assigned temporary password privately before opening Staff","Tell them my new password"],"answer":1,"why":"A personal password protects attendance and payroll. Staff access is blocked until the temporary password is changed."}),
     task("roles", "Start here", "Send the issue to the right person", "staff", "/me",
          "Your published shift is wrong and you also have a question about your pay.",
          ["Employees request changes; the General Manager reviews attendance and coverage.", "Payroll prepares payroll. The Owner reviews approval and payment."],
@@ -98,6 +102,10 @@ ALL = [
          "Mara’s ₱500 training advance is Approved. Release it by Bank transfer with reference TRAIN-CA-001. Confirm the repayment plan remains ₱100 per cutoff.",
          ["Open the approved advance and check Mara, amount, and repayment plan.", "After confirming the fictional funds were actually handed out, choose Release, Bank transfer, and the assigned reference.", "Confirm release and inspect the resulting Released record."],
          "cash_release", ["owner"]),
+    task("cash-past-release", "Cash advances", "Record a past handover without releasing money twice", "owner", "/cash-advances",
+         "Mara’s ₱500 advance already has ₱100 historical repayment and ₱400 outstanding. Evidence confirms the original handover on {past_day}. Record the past release only, reason Training past handover verified.",
+         ["Find Mara’s existing partially paid advance and compare the previous repayment and outstanding balance.", "Choose Record past release. Enter the actual historical date {past_day} and evidence Training past handover verified.", "Confirm the funds had already been handed over. Do not choose Release or add a repayment. Verify the balance is unchanged."],
+         "cash_past_release", ["owner"], reminder="Recording evidence of a prior handover does not create another payout or Accounting entry."),
     task("payroll-draft", "Payroll", "Prepare a payroll draft", "payroll", "/cutoff?start={pay_start}&end={pay_end}&payout={payout}",
          "Prepare the Semi-monthly Draft for {pay_start} through {pay_end}, payout {payout}. Review the checks and employee totals first.",
          ["Open the assigned completed cutoff and check its dates.", "Inspect the preview and resolve any blocking checks.", "Check From, To and Payment date separately. The payment date can be earlier than today, but not earlier than To. If it was already paid, use the actual date, not today. In this sample use the assigned payout, then choose Create payroll draft.", "Open the saved run and confirm Draft status."],

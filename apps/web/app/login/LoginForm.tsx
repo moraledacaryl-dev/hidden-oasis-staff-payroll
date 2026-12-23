@@ -54,7 +54,9 @@ export function LoginForm() {
     if (!data?.user) { setBusy(false); setError("The server response could not be read. Please try again."); return; }
     const actualRole = (data.user?.role_key || "staff") as RoleKey;
     const safeNext = next && next.startsWith("/") && !next.startsWith("//") ? next : null;
-    const destination = data.user?.mfa_setup_required
+    const destination = data.user?.password_change_required
+      ? "/settings/password"
+      : data.user?.mfa_setup_required
       ? "/settings/security"
       : safeNext || defaultPathForRole(actualRole);
     router.push(destination);

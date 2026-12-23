@@ -13,10 +13,13 @@ import type { RoleKey } from "@/lib/types";
 export function UserManagementClient({ users, employees }: { users: AppUser[]; employees: Employee[] }) {
   const router = useRouter();
   const [message, setMessage] = useState("");
+  const [resetUserId, setResetUserId] = useState<number | null>(null);
+  const [resetInitial, setResetInitial] = useState("");
   const [temporaryPassword, setTemporaryPassword] = useState("");
   const [busy, setBusy] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
   const [displayName, setDisplayName] = useState("");
+  const [initialPassword, setInitialPassword] = useState("");
   const [role, setRole] = useState("Staff");
   const [editingUser, setEditingUser] = useState<number | null>(null);
   const [loginName, setLoginName] = useState("");
@@ -24,8 +27,9 @@ export function UserManagementClient({ users, employees }: { users: AppUser[]; e
 
   async function createUser() {
     if (!displayName.trim()) { setMessage("Enter a login name."); return; }
+    if (initialPassword && (initialPassword.length < 12 || initialPassword.length > 128)) { setMessage("Use an initial password of 12 to 128 characters."); return; }
     setCreating(true); setMessage(""); setTemporaryPassword("");
-    const createResponse = await clientRequest("/api/settings/users", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ display_name: displayName.trim(), role, employee_id: employeeId ? Number(employeeId) : null }) });
+    const createResponse = await clientRequest("/api/settings/users", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ display_name: displayName.trim(), role, employee_id: employeeId ? Number(employeeId) : null, initial_password: initialPassword || null }) });
     const created = await createResponse.json().catch(() => ({}));
     setCreating(false);
     if (!createResponse.ok || !created.ok) {
@@ -35,6 +39,7 @@ export function UserManagementClient({ users, employees }: { users: AppUser[]; e
     setTemporaryPassword(created.temporary_password || "");
     setMessage("User created.");
     setDisplayName("");
+    setInitialPassword("");
     setEmployeeId("");
     setRole("Staff");
     router.refresh();
@@ -54,10 +59,11 @@ export function UserManagementClient({ users, employees }: { users: AppUser[]; e
   }
 
   async function resetPassword(userId: number) {
+    if (resetInitial && (resetInitial.length < 12 || resetInitial.length > 128)) { setMessage("Use 12 to 128 characters."); return; }
     setBusy(userId);
     setMessage("");
     setTemporaryPassword("");
-    const response = await clientRequest(`/api/settings/users/${userId}/reset-password`, { method: "POST" });
+    const response = await clientRequest(`/api/settings/users/${userId}/reset-password`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ initial_password: resetInitial || null }) });
     const data = await response.json().catch(() => ({}));
     setBusy(null);
     if (!response.ok || !data.ok) {
@@ -65,7 +71,8 @@ export function UserManagementClient({ users, employees }: { users: AppUser[]; e
       return;
     }
     setTemporaryPassword(data.temporary_password || "");
-    setMessage("Temporary password generated. Show it once.");
+    setMessage("Temporary password set. Show it once. Staff must change it on next sign-in.");
+    setResetUserId(null); setResetInitial("");
     router.refresh();
   }
 
@@ -147,6 +154,7 @@ export function UserManagementClient({ users, employees }: { users: AppUser[]; e
         <div className="form-grid">
           <label><span>Login name</span><input value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="Employee login name" /></label>
           <label><span>Role</span><select value={role} onChange={(event) => setRole(event.target.value)}><option value="Staff">Staff</option><option value="General Manager">General Manager</option><option value="Payroll">Payroll Admin</option><option value="Owner">Owner</option></select></label>
+          <label><span>Initial password (optional)</span><input type="password" minLength={12} maxLength={128} autoComplete="new-password" value={initialPassword} onChange={e => setInitialPassword(e.target.value)} placeholder="Leave blank to generate" /></label>
           <label><span>Employee</span><select value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}><option value="">Not linked</option>{employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.full_name}</option>)}</select></label>
         </div>
         <div className="action-row"><button className="button" type="button" disabled={creating} onClick={createUser}>{creating ? "Creating…" : "Create user"}</button></div>
@@ -187,7 +195,8 @@ export function UserManagementClient({ users, employees }: { users: AppUser[]; e
                 <td data-label="Actions">
                   <div className="action-row">
                     <button className="button small ghost" type="button" disabled={busy === user.id || editingUser !== null} onClick={() => { setLoginName(user.display_name); setEditingUser(user.id); }}>Change login name</button>
-                    <button className="button small ghost" type="button" disabled={busy === user.id} onClick={() => resetPassword(user.id)}>Reset password</button>
+                    <button className="button small ghost" type="button" disabled={busy === user.id} onClick={() => {setResetUserId(user.id);setResetInitial("");}}>Reset password</button>
+                    {resetUserId === user.id && <div className="form-panel"><label>New temporary password (optional)<input type="password" value={resetInitial} autoComplete="new-password" maxLength={128} onChange={event => setResetInitial(event.target.value)} placeholder="Leave blank to generate" /></label><button type="button" disabled={busy === user.id} onClick={() => void resetPassword(user.id)}>Confirm reset</button><button type="button" disabled={busy === user.id} onClick={() => {setResetUserId(null);setResetInitial("");}}>Cancel</button></div>}
                     <button className="button small ghost" type="button" disabled={busy === user.id} onClick={() => setActive(user.id, !user.active)}>{user.active ? "Deactivate" : "Activate"}</button>
                     {user.active && (user.role_key === "supervisor" || (user.role_key === "staff" && user.employee_id)) ? (
                       <button

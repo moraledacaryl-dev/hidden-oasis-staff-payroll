@@ -89,6 +89,8 @@ class TrainingTests(unittest.TestCase):
             self.post(h, "cash-advances", {"employee_id": 1, "advance_date": d["today"], "amount": 500, "repayment_method": "Payroll deduction", "deduction_per_payroll": 100, "notes": "Training transport advance"})
         elif rule == "cash_release":
             self.post(h, "cash-advances/1/release", {"release_date": d["today"], "release_method": "Bank Transfer", "reference": "TRAIN-CA-001", "confirmed_received": True})
+        elif rule == "cash_past_release":
+            self.post(h,"cash-advances/1/record-past-release",{"release_date":d["past_day"],"reason":"Training past handover verified","confirmed_received":True})
         elif rule == "draft":
             self.post(h, "payroll/runs/draft", {"period_start": d["pay_start"], "period_end": d["pay_end"], "payout_date": d["payout"], "run_label": "Semi-monthly"})
         elif rule == "approve_run": self.post(h, "payroll/runs/1/approve")
@@ -103,6 +105,34 @@ class TrainingTests(unittest.TestCase):
         elif rule == "final_owner":
             for sub in ["approve_run", "paid", "cash_release"]: self.flow(sub, h, e, d)
         else: self.fail("Untested rule " + rule)
+
+    def test_published_video_requires_acknowledgement_and_two_answers(self):
+        import hashlib
+        media=self.data/"approved-media";media.mkdir(exist_ok=True)
+        file=media/"fixture.mp4";file.write_bytes(b"test-only-not-a-real-video")
+        sha=hashlib.sha256(file.read_bytes()).hexdigest()
+        manifest=media/"manifest.json"
+        lesson="personal-password"
+        manifest.write_text(json.dumps({lesson:{"approved":True,"file":file.name,"sha256":sha}}))
+        try:
+            h=self.profile("staff")
+            p={"lesson_id":lesson,"revision":sha}
+            base="/api/v1/training"
+            assert self.client.post(base+"/start",headers=h,json={"lesson_id":lesson}).status_code==409
+            assert self.client.post(base+"/prelesson",headers=h,json={**p,"action":"check","answers":["yes","yes"]}).status_code==409
+            assert self.client.get(base+"/video",headers=h,params={"lesson_id":lesson,"rev":sha}).status_code==200
+            result=self.client.post(base+"/prelesson",headers=h,json={**p,"action":"acknowledge"}).json()
+            self.assertEqual(len(result["questions"]),2)
+            wrong=self.client.post(base+"/prelesson",headers=h,json={**p,"action":"check","answers":["yes","yes"]}).json()
+            self.assertFalse(wrong["passed"])
+            answer="Replace my assigned temporary password privately before opening Staff"
+            good=self.client.post(base+"/prelesson",headers=h,json={**p,"action":"check","answers":[answer,"no"]}).json()
+            self.assertTrue(good["passed"])
+            self.assertEqual(self.client.post(base+"/start",headers=h,json={"lesson_id":lesson}).status_code,200)
+            file.write_bytes(b"changed")
+            self.assertEqual(self.client.get(base+"/video",headers=h,params={"lesson_id":lesson,"rev":sha}).status_code,404)
+        finally:
+            manifest.unlink(missing_ok=True);file.unlink(missing_ok=True)
 
     def unlock(self, h):
         # Only final-case setup. Positive lesson tests exercise real app writes.
