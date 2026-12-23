@@ -1,0 +1,3 @@
+# Test/source-validation dependencies only; do not install in the live runtime.
+-r requirements-api.txt
+httpx2==2.18.1

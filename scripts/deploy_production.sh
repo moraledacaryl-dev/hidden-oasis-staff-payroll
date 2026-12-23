@@ -107,9 +107,9 @@ if [[ ! -x "$SOURCE_PYTHON" ]]; then
   python3 -m venv "$SOURCE_VENV"
 fi
 
-echo "Installing source API dependencies..."
+echo "Installing source API dependencies (including test-only validation dependencies)..."
 "$SOURCE_PYTHON" -m pip install --upgrade pip
-"$SOURCE_PIP" install -r requirements-api.txt
+"$SOURCE_PIP" install -r requirements-test.txt
 "$SOURCE_PIP" check
 
 echo "Creating pre-deploy database backup..."
