@@ -1,0 +1,10 @@
+{
+  "target": "connected-workflows-production",
+  "accounting_sha": "a117740c207a16957168477ace41bac3981cae5b",
+  "inventory_sha": "8c6c2e2de90d2bdd793061a84b8b52aa3036f6bf",
+  "operations_sha": "0cef86e5715fbc1f3af790baa2448d7cddb6d4fc",
+  "financial_data_changes_authorized": false,
+  "provision_scoped_config_authorized": true,
+  "enable_reference_only_publisher": false,
+  "purpose": "Verified assigned receiving, private prepaid/COD evidence, reviewed staff purchases and room usage; source-pinned configuration and canonical backed-up releases. Separate publisher gate after all live healthy."
+}
