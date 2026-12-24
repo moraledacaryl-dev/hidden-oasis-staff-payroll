@@ -1,0 +1,255 @@
+name: Read-only exact Operations publisher resume diagnosis
+
+# One-time, exact SHA release. Request must be separately added after review.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/operations-publisher-diagnosis-20261224.json'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-publisher-readonly-diagnosis
+  cancel-in-progress: false
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    outputs:
+      operations_sha: ${{ steps.exact.outputs.operations_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - id: exact
+        name: Verify explicit request and each current exact main quality gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+          ACCOUNTING_SHA: a117740c207a16957168477ace41bac3981cae5b
+          INVENTORY_SHA: 22a25fe3f4e31413919ec64f831828767bf4cc63
+          EXPECTED_OPERATIONS_TREE: d943d0a9efcb82a232ac5eca55009384c80f53d7
+        run: |
+          set -euo pipefail
+          request=".github/deploy-requests/operations-publisher-diagnosis-20261224.json"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" -- "$request" | grep -Fx "$request" >/dev/null
+          test "$(jq -er .target "$request")" = operations-publisher-diagnosis-readonly
+          test "$(jq -er .accounting_sha "$request")" = "$ACCOUNTING_SHA"
+          test "$(jq -er .inventory_sha "$request")" = "$INVENTORY_SHA"
+          OPERATIONS_SHA="$(jq -er .operations_sha "$request")"
+          [[ "$OPERATIONS_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(gh api "repos/moraledacaryl-dev/operations-command-center/git/commits/$OPERATIONS_SHA" --jq .tree.sha)" = "$EXPECTED_OPERATIONS_TREE"
+          jq -e '.financial_data_changes_authorized == false and .enable_reference_only_publisher == false' "$request" >/dev/null
+          verify() {
+            local repo="$1" sha="$2"; shift 2
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$sha"
+            local runs
+            runs="$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=push&per_page=100")"
+            local name
+            for name in "$@"; do
+              jq -e --arg name "$name" --arg sha "$sha" '
+                [.workflow_runs[] | select(.name==$name and .head_sha==$sha and .head_branch=="main" and .event=="push")]
+                | sort_by((.run_started_at // .created_at),.id,(.run_attempt//1)) | last
+                | .status=="completed" and .conclusion=="success"
+              ' <<<"$runs" >/dev/null
+              echo "QUALITY GATE PASS: $repo $name"
+            done
+          }
+          verify moraledacaryl-dev/accounting-program-online "$ACCOUNTING_SHA" 'CI' # Canonical Accounting dispatch requires CI; DR/smoke workflows are path-scoped and unchanged.
+          verify moraledacaryl-dev/inventory-procurement "$INVENTORY_SHA" 'CI' 'Browser Acceptance' 'Resilience Assurance' 'Deployment Validation' 'Native Deployment Validation' 'Visual Certification'
+          verify moraledacaryl-dev/operations-command-center "$OPERATIONS_SHA" 'Verify' 'Security Audit'
+          echo "operations_sha=$OPERATIONS_SHA" >> "$GITHUB_OUTPUT"
+  diagnose:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - name: Check existing authorization and service accessibility without changing production
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 8m
+          script: |
+            set -euo pipefail
+            helper="$(mktemp /tmp/hiddenoasis-publisher-diagnosis.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            chmod 0600 "$helper"
+            cat > "$helper" <<'PY_DIAGNOSTIC'
+            #!/usr/bin/env python3
+            """Read-only exact-release publisher diagnostics; never authorize or start anything."""
+            import json
+            import os
+            from pathlib import Path
+            import shutil
+            import stat
+            import subprocess
+            import sys
+
+            EXPECTED = {
+                "operations": "f79bf27404cbaba848344e890e66991551d1e095",
+                "accounting": "a117740c207a16957168477ace41bac3981cae5b",
+                "inventory": "22a25fe3f4e31413919ec64f831828767bf4cc63",
+            }
+            OPS = Path("/opt/operations-command-center/current")
+            ACCT = Path("/opt/accounting-current")
+            PARENT = Path("/etc/hiddenoasis")
+            MARKER = PARENT / "operations-staff-purchase-publisher.enabled"
+            UNIT = "operations-staff-purchase-publisher.service"
+            TIMER = "operations-staff-purchase-publisher.timer"
+            PYTHON = OPS / "backend/.venv/bin/python"
+            sys.dont_write_bytecode = True
+
+            def command(*args, input=None, timeout=20):
+                return subprocess.run(args, input=input, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, timeout=timeout,
+                                      env={**os.environ, "GIT_TERMINAL_PROMPT":"0", "PYTHONDONTWRITEBYTECODE":"1"})
+
+            def equals_output(args, value):
+                result = command(*args)
+                return result.returncode == 0 and result.stdout.decode().strip() == value
+
+            def exact_marker(path, expected=EXPECTED, owner=0):
+                try:
+                    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    with os.fdopen(fd, "rb") as f:
+                        st = os.fstat(f.fileno())
+                        if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and
+                                st.st_uid == owner and stat.S_IMODE(st.st_mode) == 0o644):
+                            return False
+                        body = f.read(1025)
+                    return len(body) <= 1024 and json.loads(body) == {
+                        "operations_sha": expected["operations"], "accounting_sha": expected["accounting"]}
+                except (OSError, ValueError, TypeError):
+                    return False
+
+            def plain_acl_text(raw):
+                """Reject extended/default ACLs, duplicate entries or unfamiliar output."""
+                lines = [line.strip() for line in raw.decode().splitlines() if line.strip()]
+                return len(lines) == 3 and sorted(line.split(":")[0] for line in lines) == ["group","other","user"] and all(
+                    len(line.split(":")) == 3 and line.split(":")[1] == "" and
+                    len(line.split(":")[2]) == 3 and all(c in "rwx-" for c in line.split(":")[2])
+                    for line in lines)
+
+            def plain_acl(path):
+                result = command("getfacl", "-cp", "--", str(path))
+                return result.returncode == 0 and plain_acl_text(result.stdout)
+
+            def access_as_operations(paths):
+                probe = ("import os,json,sys; p=json.load(sys.stdin); "
+                         "print(json.dumps([[os.access(x,os.R_OK),os.access(x,os.W_OK),"
+                         "os.access(x,os.X_OK)] for x in p]))")
+                result = command("runuser", "-u", "operations", "--", "/usr/bin/python3", "-B", "-c", probe,
+                                 input=json.dumps([str(p) for p in paths]).encode(), timeout=30)
+                if result.returncode: raise RuntimeError()
+                data = json.loads(result.stdout)
+                if len(data) != len(paths) or any(len(row)!=3 or any(type(v) is not bool for v in row) for row in data):
+                    raise RuntimeError()
+                return data
+
+            def prospective_siblings(parent, marker, groupids):
+                """Conservative static gate: absolutely no new sibling read/write/traverse.
+                No symlinks, special files, hard links, non-root owner, unsafe ACL, or
+                writable root-protected directory. Root-owned direct subdirs must deny
+                operations every permission; their descendants remain inaccessible."""
+                count = 0
+                for entry in parent.iterdir():
+                    count += 1
+                    if count > 10000: return False
+                    if entry == marker: continue
+                    st = entry.lstat()
+                    mode = stat.S_IMODE(st.st_mode)
+                    if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)) or st.st_uid != 0:
+                        return False
+                    if stat.S_ISREG(st.st_mode) and st.st_nlink != 1: return False
+                    if mode & 0o022 or not plain_acl(entry): return False
+                    ops_bits = (mode >> 3) & 7 if st.st_gid in groupids else mode & 7
+                    if ops_bits: return False
+                return True
+
+            def diagnose():
+                checks = dict.fromkeys((
+                  "root","source_helpers_exact","source_config_verified","active_releases_verified",
+                  "healthy","unit_files_verified","no_unit_dropins","unit_fragment_exact",
+                  "timer_disabled","timer_inactive","service_inactive","marker_exact",
+                  "parent_secure","parent_plain_acl","parent_root_only_0700","acl_tools_available",
+                  "siblings_static_deny","marker_readable_by_operations","parent_searchable_by_operations",
+                  "parent_listable_by_operations","parent_writable_by_operations","python_executable_by_operations",
+                  "accounting_target_resolvable_by_operations","operations_target_resolvable_by_operations",
+                  "existing_marker_resume_ready","acl_candidate_safe"),False)
+                try:
+                    checks["root"]=os.geteuid()==0
+                    if not checks["root"]:return checks
+                    # Verify immutable helper bytes against exact Git objects before import;
+                    # no path contents, environment data, git stderr, or exception text printed.
+                    source="/root/repos/operations-command-center"
+                    for name in ("authorize_staff_purchase_publisher.py","provision_scoped_integrations.py"):
+                        checked = command("git","-C",source,"show",EXPECTED["operations"]+":scripts/"+name)
+                        path=OPS/"scripts"/name
+                        if checked.returncode or path.is_symlink() or checked.stdout!=path.read_bytes():return checks
+                    checks["source_helpers_exact"]=True
+                    sys.path.insert(0,str(OPS/"scripts"))
+                    import authorize_staff_purchase_publisher as auth
+                    import provision_scoped_integrations as prov
+                    state=prov.run(prov.PRODUCTION,EXPECTED,OPS/"scripts/provision_scoped_integrations.py",apply=False)
+                    checks["source_config_verified"]=bool(state["source_guard"] and state["configured"] and state["accounting_release_safe"])
+                    checks["active_releases_verified"]=auth.active_releases(EXPECTED)
+                    checks["healthy"]=auth.healthy(EXPECTED)
+                    checks["unit_files_verified"]=auth.units_match(EXPECTED)
+                    checks["no_unit_dropins"]=all(equals_output(("systemctl","show",unit,"-p","DropInPaths","--value"),"") for unit in (UNIT,TIMER))
+                    checks["unit_fragment_exact"]=all(equals_output(("systemctl","show",unit,"-p","FragmentPath","--value"),"/etc/systemd/system/"+unit) for unit in (UNIT,TIMER))
+                    checks["timer_disabled"]=auth.systemctl_status("is-enabled",TIMER)=="disabled"
+                    checks["timer_inactive"]=auth.systemctl_status("is-active",TIMER)=="inactive"
+                    checks["service_inactive"]=auth.systemctl_status("is-active",UNIT)=="inactive"
+                    checks["marker_exact"]=exact_marker(MARKER)
+                    parent=PARENT.lstat()
+                    checks["parent_secure"]=stat.S_ISDIR(parent.st_mode) and parent.st_uid==0 and not (parent.st_mode&0o022)
+                    checks["parent_root_only_0700"]=checks["parent_secure"] and parent.st_gid==0 and stat.S_IMODE(parent.st_mode)==0o700
+                    checks["acl_tools_available"]=bool(shutil.which("getfacl") and shutil.which("setfacl"))
+                    checks["parent_plain_acl"]=checks["acl_tools_available"] and plain_acl(PARENT)
+                    marker,parent_access,python=access_as_operations([MARKER,PARENT,PYTHON])
+                    checks["marker_readable_by_operations"]=marker[0]
+                    checks["parent_listable_by_operations"]=parent_access[0]
+                    checks["parent_writable_by_operations"]=parent_access[1]
+                    checks["parent_searchable_by_operations"]=parent_access[2]
+                    checks["python_executable_by_operations"]=python[2]
+                    checks["accounting_target_resolvable_by_operations"]=equals_output(("runuser","-u","operations","--","readlink","-e",str(ACCT)),str(Path("/opt/accounting-releases")/EXPECTED["accounting"]))
+                    checks["operations_target_resolvable_by_operations"]=equals_output(("runuser","-u","operations","--","readlink","-e",str(OPS)),str(Path("/opt/operations-command-center/releases")/EXPECTED["operations"]))
+                    groups=command("id","-G","operations")
+                    if checks["parent_plain_acl"] and groups.returncode==0:
+                        checks["siblings_static_deny"]=prospective_siblings(PARENT,MARKER,{int(n) for n in groups.stdout.split()})
+                    base=all(checks[name] for name in ("source_config_verified","active_releases_verified","healthy",
+                        "unit_files_verified","no_unit_dropins","unit_fragment_exact","timer_disabled","timer_inactive",
+                        "service_inactive","marker_exact","parent_secure","python_executable_by_operations",
+                        "accounting_target_resolvable_by_operations","operations_target_resolvable_by_operations"))
+                    checks["existing_marker_resume_ready"]=base and checks["marker_readable_by_operations"]
+                    checks["acl_candidate_safe"]=base and all(checks[name] for name in ("parent_root_only_0700","parent_plain_acl","acl_tools_available","siblings_static_deny")) and not any(parent_access) and not marker[0]
+                except Exception:
+                    pass
+                return checks
+
+            # This file intentionally provides NO mutation mode.
+            # Optional separately reviewed recovery only if acl_candidate_safe is true:
+            # 1. Re-run all checks under protected release lock; snapshot exact ACL privately.
+            # 2. Snapshot recursively all sibling metadata and effective operations access (no data).
+            #    Reject symlinks/specials/writable ancestors and changed metadata.
+            # 3. Grant only user:operations:--x on the root:root 0700 directory; no chmod.
+            #    Verify named ACL/mask exactly, no default ACL, no directory listing/write,
+            #    no new sibling/descendant access, marker only. Restore exact ACL on failure.
+            # 4. Verify systemd condition executes, new ExecMainStartTimestampMonotonic,
+            #    ExecMainStatus=0, Result=success; only then enable/start timer. Never reauthorize.
+            #    If any step fails, leave timer disabled and restore newly added ACL, preserve
+            #    existing marker and units. No other changes or database/financial operation.
+            if __name__=="__main__":
+                print(json.dumps(diagnose(),sort_keys=True))
+            PY_DIAGNOSTIC
+            if [[ "$(id -u)" -eq 0 ]]; then
+              python3 -B "$helper"
+            else
+              sudo -n python3 -B "$helper"
+            fi
+            echo "READONLY_PUBLISHER_DIAGNOSIS_COMPLETED"
