@@ -25,7 +25,7 @@ ALL = [
                    "why": "Use the training profile and fictional records. Real work belongs in the live app after trainer sign-off."}),
     task("personal-password", "Start here", "Replace the initial password before your shift", "staff", "/me",
          "Your supervisor gave you an initial password. The live app now requires you to change it before opening your work area.",
-         ["In live Staff, sign in with your assigned initial password and open the required password screen.", "Set your own private password of at least 12 characters, then continue. Keep real credentials out of this training app."],
+         ["In live Staff, sign in with your assigned initial password and open the required password screen.", "Choose and confirm your own password of at least 12 characters.", "Tap Change password, then sign in again with your new password. Keep your real password out of the practice app."],
          "decision", list(PATHS), question={"prompt":"A coworker offers their account to bypass your password change. What should you do?", "options":["Use their account for this shift","Replace my assigned temporary password privately before opening Staff","Tell them my new password"],"answer":1,"why":"A personal password protects attendance and payroll. Staff access is blocked until the temporary password is changed."}),
     task("roles", "Start here", "Send the issue to the right person", "staff", "/me",
          "Your published shift is wrong and you also have a question about your pay.",
