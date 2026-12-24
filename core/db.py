@@ -15,7 +15,6 @@ def get_conn(db_path: Path | str = DB_PATH) -> sqlite3.Connection:
     if os.getenv("STAFF_PAYROLL_TRAINING") == "1":
         from training.safety import practice_db
         db_path = practice_db.get() or db_path
-    if os.getenv("STAFF_PAYROLL_TRAINING") == "1":
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     else:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -127,6 +126,10 @@ def _migration_6_mfa_recovery_codes(conn: sqlite3.Connection) -> None:
     ensure_column(conn, "app_users", "mfa_recovery_codes", "TEXT")
 
 
+def _migration_8_initial_password_enforcement(conn: sqlite3.Connection) -> None:
+    ensure_column(conn, "app_users", "password_change_enforced", "INTEGER NOT NULL DEFAULT 0")
+
+
 MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
     (1, "existing incremental columns", _migration_1_existing_columns),
     (2, "account security and login throttling", _migration_2_account_security),
@@ -135,6 +138,7 @@ MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = 
     (5, "employee schedule defaults", _migration_5_employee_schedule_defaults),
     (6, "MFA recovery codes", _migration_6_mfa_recovery_codes),
     (7, "repair disciplinary leave requestability", _migration_4_staff_requestable_leave_types),
+    (8, "enforce new staff temporary passwords", _migration_8_initial_password_enforcement),
 )
 
 

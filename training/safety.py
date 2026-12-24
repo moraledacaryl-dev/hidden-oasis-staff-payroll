@@ -20,7 +20,7 @@ def configure(data: Path) -> Path:
     allowed = {"STAFF_TRAINING_NO_BROWSER", "STAFF_TRAINING_DATA"}
     contaminated = [k for k, v in os.environ.items() if v and k not in allowed and (
         k.startswith("STAFF_PAYROLL_") or k.startswith("NEXT_PUBLIC_")
-        or k.startswith("AWS_") or k in {"DATABASE_URL", "OPERATIONS_API_URL", "ACCOUNTING_API_URL"}
+        or k.startswith(("AWS_", "ACCOUNTING_STAFF_PURCHASE_", "INVENTORY_DELIVERY_")) or k in {"DATABASE_URL", "OPERATIONS_API_URL", "ACCOUNTING_API_URL"}
     )]
     if contaminated:
         raise RuntimeError("Open the standalone training app without operational environment settings: " + ", ".join(sorted(contaminated)))

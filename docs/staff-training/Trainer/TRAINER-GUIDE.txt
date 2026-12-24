@@ -77,3 +77,9 @@ reopen the launcher and refresh the tab to continue. Saved records are kept.
 Do not run this package with production database or integration settings.
 Unsupported import, account-admin, and integration actions are blocked in
 training. Follow the assigned lesson rather than uploading operational files.
+
+December 24 operational source baseline: Staff 0065bb23359dca340f1cd354b1cfeb83686ce0c4. Training retains separate local learner PIN, per-exercise practice database, owner/manager/payroll role boundaries and actual production temporary password requirement. Password lesson teaches the actual live gate without using a real login in practice. Historical advance lesson uses the real Record past release action against a previously repaid fictional advance and verifies exactly one audit event, unchanged outstanding principal and no new repayment.
+
+Owner-approved demonstration video: add only reviewed fictional-data footage to the training data root approved-media folder. Manifest JSON keyed by exact lesson ID: {"approved":true,"file":"lesson.mp4","sha256":"<64 lowercase hex>"}. Valid approved MP4s must be watched, learner declares completion and passes two server-scored questions before practical exercise. This declaration is not proof of attention. Missing/unpublished clips are not a video certification; existing guided practice remains trainer-supervised. No real password, employee file or live payroll record belongs in this environment.
+
+Owner review follow-up: 0065bb23359dca340f1cd354b1cfeb83686ce0c4 remains the deployed source. After changing a temporary password, staff sign in again with their own password. Keep the existing fictional learner profile and approvals. New role media is not approved or published.
