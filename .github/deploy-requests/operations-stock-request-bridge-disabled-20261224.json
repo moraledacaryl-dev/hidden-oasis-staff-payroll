@@ -1,0 +1,11 @@
+{
+  "target": "operations-stock-request-bridge-disabled-production",
+  "operations_sha": "a703196f7d2e920f25e24a414f82ad0ef9290444",
+  "previous_operations_sha": "59435c3d2a06eba35b70e861f08a41cd168a957b",
+  "inventory_sha": "e6ba0c4d642526af6433a0485811d0c95e5a958d",
+  "accounting_sha": "58655d89de6f9c57765fcb916486d6e27d66a89c",
+  "pos_sha": "615f1161c654a43856f3def3a4ff5e0bd8db7ccc",
+  "financial_data_changes_authorized": false,
+  "provision_scoped_config_authorized": false,
+  "enable_reference_only_publisher": false
+}
