@@ -1,0 +1,103 @@
+name: Read-only POS startup incident diagnosis
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/diagnose-pos-breakfast-startup-20261225.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - name: Classify POS service startup failure and schema state (read only)
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 5m
+          script: |
+            set -euo pipefail
+            set +x
+            umask 077
+            helper="$(mktemp /tmp/pos-startup-readonly.XXXXXXXX.py)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'PY'
+            import json
+            import re
+            import subprocess
+            import urllib.request
+            import urllib.error
+            from pathlib import Path
+            def cmd(args):
+                result=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,timeout=20)
+                if result.returncode: raise RuntimeError('Read-only command failed')
+                return result.stdout.strip()
+            def sql(query):
+                return cmd(['sudo','-u','postgres','psql','-X','-q','-v','ON_ERROR_STOP=1','-d','hiddenoasis_pos_live','-Atqc','BEGIN READ ONLY; '+query+'; COMMIT;'])
+            head=cmd(['git','-C','/opt/pos-cloud-online','rev-parse','HEAD'])
+            known={'615f1161c654a43856f3def3a4ff5e0bd8db7ccc','efeefc8b385874f8e7d63dd506baa5931e71bd8d'}
+            print('POS_CODE='+head if head in known else 'POS_CODE=unexpected')
+            revision=sql('SELECT version_num FROM alembic_version')
+            revisions={'0015_order_create_idempotency','0016_breakfast_reservation'}
+            print('POS_ALEMBIC='+revision if revision in revisions else 'POS_ALEMBIC=unexpected')
+            fields=sql("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='pos_orders' AND column_name IN ('breakfast_reservation_id','breakfast_booking_key')")
+            print('POS_NEW_COLUMNS='+fields if fields in {'0','1','2'} else 'POS_NEW_COLUMNS=unexpected')
+            if fields=='2':
+                print('POS_NEW_LINKS_EMPTY='+str(sql("SELECT COUNT(*) FROM public.pos_orders WHERE breakfast_reservation_id IS NOT NULL OR breakfast_booking_key IS NOT NULL")=='0').lower())
+            print('POS_BREAKFAST_EVENTS_EMPTY='+str(sql("SELECT COUNT(*) FROM public.sync_outbox_events WHERE event_type='breakfast.redemption.link'")=='0').lower())
+            print('POS_UNIQUE_INDEX='+str(sql("SELECT COUNT(*) FROM pg_indexes WHERE schemaname='public' AND tablename='pos_orders' AND indexname='uq_pos_breakfast_reservation' AND indexdef LIKE 'CREATE UNIQUE INDEX%'")=='1').lower())
+            print('POS_SCHEMA_PERMISSIONS='+sql("""SELECT json_build_object(
+              'app_role_exists', EXISTS(SELECT 1 FROM pg_roles WHERE rolname='hiddenoasis_pos_app'),
+              'app_owns_pos_orders', EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_roles r ON r.oid=c.relowner WHERE n.nspname='public' AND c.relname='pos_orders' AND r.rolname='hiddenoasis_pos_app'),
+              'app_schema_create', has_schema_privilege('hiddenoasis_pos_app','public','CREATE'),
+              'app_table_role_usage', (SELECT pg_has_role('hiddenoasis_pos_app', c.relowner, 'USAGE') FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='pos_orders'))"""))
+            for unit in ('pos-backend.service','pos-sync-worker.service','pos-frontend.service','pos-backup.service'):
+                props=cmd(['systemctl','show',unit,'--property=ActiveState,SubState,Result,ExecMainCode,ExecMainStatus'])
+                safe={}
+                for line in props.splitlines():
+                    name,_,value=line.partition('=')
+                    if name in {'ActiveState','SubState','Result','ExecMainCode','ExecMainStatus'} and re.fullmatch('[A-Za-z0-9_-]{1,40}',value):safe[name]=value
+                print('SERVICE '+unit+' '+json.dumps(safe,sort_keys=True))
+            patterns={
+              'alembic_unknown_revision':r"Can.t locate revision|No such revision|ResolutionError",
+              'alembic_branch_mismatch':r"Multiple head revisions|Target database is not up to date",
+              'ddl_must_own_table':r"must be owner of (table|relation|schema|index)",
+              'ddl_permission_denied':r"permission denied for (table|relation|schema|database)|InsufficientPrivilege",
+              'duplicate_column':r"DuplicateColumn|column .* already exists",
+              'duplicate_index':r"DuplicateTable|relation .* already exists",
+              'undefined_column':r"UndefinedColumn|column .* does not exist",
+              'undefined_table':r"UndefinedTable|relation .* does not exist",
+              'data_length':r"StringDataRightTruncation|value too long",
+              'db_auth_or_connection':r"password authentication failed|Connection refused|could not connect|OperationalError",
+              'python_import':r"ModuleNotFoundError|ImportError",
+              'settings_validation':r"ValidationError|SettingsError",
+              'integrity_error':r"IntegrityError|UniqueViolation|ForeignKeyViolation|NotNullViolation",
+              'upgrade_attempt_0016':r"Running upgrade 0015_order_create_idempotency -> 0016_breakfast_reservation",
+              'lock_timeout':r"lock timeout|deadlock detected",
+            }
+            windows=[('candidate','2026-12-24 20:26:38 UTC','2026-12-24 20:26:41 UTC'),('rollback','2026-12-24 20:26:55 UTC','2026-12-24 20:28:00 UTC')]
+            for label,start,end in windows:
+                raw=cmd(['journalctl','-u','pos-backend.service','--since',start,'--until',end,'--no-pager','-n','800','-o','cat'])
+                matches={name:bool(re.search(pattern,raw,re.I)) for name,pattern in patterns.items()}
+                print('JOURNAL_CLASSIFICATION '+label+' '+json.dumps(matches,sort_keys=True))
+            for name,url in [('health','http://127.0.0.1:8100/healthz'),('ready','http://127.0.0.1:8100/readyz'),('frontend','http://127.0.0.1:3100/login')]:
+                try:
+                    with urllib.request.urlopen(url,timeout=5) as response: print('LOCAL_'+name+'='+str(response.status))
+                except urllib.error.HTTPError as error:print('LOCAL_'+name+'='+str(error.code))
+                except Exception:print('LOCAL_'+name+'=unavailable')
+            print('POS_READONLY_DIAGNOSIS_COMPLETE=true')
+            PY
+            chmod 0600 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              /usr/bin/python3 "$helper"
+            else
+              sudo -n /usr/bin/python3 "$helper"
+            fi
