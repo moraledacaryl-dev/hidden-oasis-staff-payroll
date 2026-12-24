@@ -1,0 +1,13 @@
+{
+  "target": "stock-request-connection-only-production",
+  "operations_live_sha": "a703196f7d2e920f25e24a414f82ad0ef9290444",
+  "provision_source_sha": "b21ea49452ee9976dab30e0d1ad7e0cfc704785f",
+  "inventory_sha": "e6ba0c4d642526af6433a0485811d0c95e5a958d",
+  "accounting_sha": "58655d89de6f9c57765fcb916486d6e27d66a89c",
+  "pos_sha": "615f1161c654a43856f3def3a4ff5e0bd8db7ccc",
+  "owner_approved_connection_only": true,
+  "create_grants": false,
+  "financial_data_changes_authorized": false,
+  "enable_reference_only_publisher": false,
+  "enable_auto_deductions": false
+}
