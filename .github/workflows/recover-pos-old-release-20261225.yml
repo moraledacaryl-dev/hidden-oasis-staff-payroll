@@ -1,0 +1,517 @@
+name: Protected conditional POS old-release service recovery
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/recover-pos-old-release-20261225.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 20
+    steps:
+      - name: Restore only proven inaccessible application artifacts and existing old POS service
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 15m
+          script: |
+            set -euo pipefail
+            set +x
+            helper="$(mktemp /tmp/pos-old-recovery.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'RECOVER'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            test -d /run/hiddenoasis-accounting-release
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            OPS=/root/repos/operations-command-center
+            for app in /opt/accounting-program-online /opt/inventory-procurement-online "$OPS" /opt/pos-cloud-online; do
+              test -d "$app/.git"
+              git -C "$app" fetch --no-tags origin main
+            done
+            work="$(mktemp -d /tmp/pos-old-recovery-guard.XXXXXXXX)"
+            trap 'rm -rf "$work"' EXIT
+            for file in provision_scoped_integrations.py provision_stock_request_bridge.py activate_stock_request_connection.py; do
+              git -C "$OPS" show "b21ea49452ee9976dab30e0d1ad7e0cfc704785f:scripts/$file" > "$work/$file"
+              chmod 0600 "$work/$file"
+              test "$(git -C "$OPS" hash-object "$work/$file")" = "$(git -C "$OPS" rev-parse "b21ea49452ee9976dab30e0d1ad7e0cfc704785f:scripts/$file")"
+            done
+            cat > "$work/recovery.py" <<'PYRECOVERY'
+            #!/usr/bin/env python3
+            """Conditional POS service recovery after rejected deployment.
+            No business writes or schema changes; only proven inaccessible root-owned application artifact metadata.
+
+            Not an executable deployment authorization. Run only from reviewed protected Staff
+            workflow after exact main+tree certification. Never run on live from this review copy.
+            """
+            import grp
+            import pwd
+            import tempfile
+            import time
+            import hmac
+            import json
+            import os
+            from pathlib import Path
+            import re
+            import stat
+            import subprocess
+            import sys
+
+            from provision_scoped_integrations import read_env, parse_env
+            from provision_stock_request_bridge import APPS, KEY_NAMES, TARGETS, URLS, _state
+            from activate_stock_request_connection import json_request, publisher_active
+
+            REPOS = {
+                'inventory': '/opt/inventory-procurement-online',
+                'operations': '/root/repos/operations-command-center',
+                'accounting': '/opt/accounting-program-online',
+                'pos': '/opt/pos-cloud-online',
+            }
+            ENV_FILES = {
+                'operations': Path('/etc/hiddenoasis/operations.env'),
+                'inventory': Path('/etc/hiddenoasis/inventory-backend.env'),
+                'inventory_frontend': Path('/etc/hiddenoasis/inventory-frontend.env'),
+                'accounting': Path('/etc/hiddenoasis/accounting-backend.env'),
+                'accounting_frontend': Path('/etc/hiddenoasis/accounting-frontend.env'),
+                'pos': Path('/etc/hiddenoasis/pos-backend.env'),
+                'pos_frontend': Path('/etc/hiddenoasis/pos-frontend.env'),
+            }
+            BRIDGE_UNITS = {'operations': 'operations-backend.service', 'inventory': 'hiddenoasis-inventory-backend.service'}
+            FRONT_DESK_NAMES = {'Front Desk Lead', 'Pergie Mejares'}
+            INVENTORY = '0a7ddc591be4120d3cd6e65fe6cf2d52ef690725'
+            INVENTORY_TREE = '0aeb91aeff2a7ecb1db927da378216655456d920'
+            ACCOUNTING_TREE = '43b8ecfe5bdc3644f6518295f2b4254ba29124c2'
+            ACCOUNTING = 'd4622869c395867e0ef97299b87b5d5c4f0e31ac'
+            OPS_LIVE = 'a703196f7d2e920f25e24a414f82ad0ef9290444'
+            OPS_MAIN = 'b21ea49452ee9976dab30e0d1ad7e0cfc704785f'
+            OLD_POS = '615f1161c654a43856f3def3a4ff5e0bd8db7ccc'
+            NEW_POS = 'efeefc8b385874f8e7d63dd506baa5931e71bd8d'
+            POS_TREE = '19f91085704e701d84aaa360009c790fcac636ee'
+            OLD_POS_TREE = '4b1819c228007bc782e244f47f18029849a94c92'
+            APP = Path('/opt/pos-cloud-online')
+
+
+            def need(condition):
+                if not condition:
+                    raise RuntimeError('Guard failed')
+
+
+            def read_command(args, timeout=20):
+                return subprocess.run(args, check=True, timeout=timeout, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'}).stdout.strip()
+
+
+            def git(app, *args):
+                return read_command(['git', '-C', REPOS[app], *args]).decode()
+
+
+            def database(sql):
+                # Fixed read-only query; no values/rows printed or passed in arguments except SQL.
+                # The protected wrapper does not change grants, classifications, stock or finance.
+                result = read_command(['sudo', '-u', 'postgres', 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+                                       '-d', 'hiddenoasis_inventory_live', '-Atqc',
+                                       'BEGIN READ ONLY; ' + sql + '; COMMIT;'])
+                return result.decode()
+
+
+            def accounting_database(sql):
+                # Only fixed aggregate, read-only schema checks; never read booking/customer data.
+                result = read_command(['sudo', '-u', 'postgres', 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+                                       '-d', 'hiddenoasis_erp_live', '-Atqc',
+                                       'BEGIN READ ONLY; ' + sql + '; COMMIT;'])
+                return result.decode()
+
+
+            def accounting_entitlement_guard():
+                need(accounting_database('SELECT version_num FROM alembic_version') == '0019_breakfast_entitlement')
+                for table in ('breakfast_allowances', 'breakfast_reservations', 'breakfast_guest_slots'):
+                    need(accounting_database("SELECT to_regclass('public." + table + "') IS NOT NULL") == 't')
+                    need(accounting_database('SELECT COUNT(*) FROM public.' + table) == '0')
+                print('ACCOUNTING_ENTITLEMENT_SCHEMA_EMPTY=true', flush=True)
+
+
+            def pos_database(sql):
+                # Fixed, read-only aggregate schema and new-evidence checks; never read existing order details.
+                result = read_command(['sudo', '-u', 'postgres', 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+                                       '-d', 'hiddenoasis_pos_live', '-Atqc',
+                                       'BEGIN READ ONLY; ' + sql + '; COMMIT;'])
+                return result.decode()
+
+
+            def pos_entitlement_guard(migrated):
+                expected = '0016_breakfast_reservation' if migrated else '0015_order_create_idempotency'
+                need(pos_database('SELECT version_num FROM alembic_version') == expected)
+                columns = " FROM information_schema.columns WHERE table_schema='public' AND table_name='pos_orders' AND column_name IN ('breakfast_reservation_id','breakfast_booking_key')"
+                need(pos_database('SELECT COUNT(*)' + columns) == ('2' if migrated else '0'))
+                if migrated:
+                    need(pos_database('SELECT COUNT(*)' + columns + " AND is_nullable='YES'") == '2')
+                    need(pos_database("SELECT COUNT(*) FROM public.pos_orders WHERE breakfast_reservation_id IS NOT NULL OR breakfast_booking_key IS NOT NULL") == '0')
+                    need(pos_database("SELECT COUNT(*) FROM pg_indexes WHERE schemaname='public' AND tablename='pos_orders' AND indexname='uq_pos_breakfast_reservation' AND indexdef LIKE 'CREATE UNIQUE INDEX%'") == '1')
+                need(pos_database("SELECT COUNT(*) FROM public.sync_outbox_events WHERE event_type='breakfast.redemption.link'") == '0')
+                print('POS_ENTITLEMENT_SCHEMA_' + ('MIGRATED_EMPTY' if migrated else 'PRECHECK') + '=true', flush=True)
+
+
+            def grant_state():
+                data = json.loads(database('''SELECT json_build_object(
+                  'grants', COALESCE((SELECT json_agg(row_to_json(g) ORDER BY g.id) FROM operations_stock_request_grants g), '[]'::json),
+                  'locations', COALESCE((SELECT json_agg(json_build_object('id',l.id,'name',l.name) ORDER BY l.id) FROM locations l WHERE l.is_active), '[]'::json))'''))
+                rows, locations = data['grants'], data['locations']
+                need(len(rows) == 2 and len(locations) == 1 and locations[0]['name'] == 'Hidden Oasis')
+                need({r['display_name'] for r in rows} == FRONT_DESK_NAMES)
+                need(len({r['operations_user_id'] for r in rows}) == 2)
+                need(all(r['enabled'] is True and type(r['revision']) is int and r['revision'] == 1
+                         and r['department_name'] == 'Front Desk' and r['location_id'] == locations[0]['id'] for r in rows))
+                return data
+
+
+            def runtime_values(unit, keys):
+                pid = read_command(['systemctl', 'show', '--property', 'MainPID', '--value', unit]).decode()
+                need(re.fullmatch(r'[1-9][0-9]*', pid))
+                raw = Path(f'/proc/{pid}/environ').read_bytes()
+                vals = {}
+                for entry in raw.split(b'\0'):
+                    key, sep, value = entry.partition(b'=')
+                    if sep and key in {k.encode() for k in keys}:
+                        key = key.decode('utf-8', errors='strict')
+                        need(key not in vals)
+                        vals[key] = value.decode('utf-8', errors='strict')
+                return vals
+
+
+            def env_state(require_pos):
+                snaps = {app: read_env(path, 0) for app, path in ENV_FILES.items()}
+                vals = {app: parse_env(snap[0]) for app, snap in snaps.items()}
+                need(_state({app: vals[app] for app in APPS}) is True)
+                need(not (vals['inventory'].get('OWNER_EMAIL') and vals['inventory'].get('OWNER_PASSWORD')))
+                # The separate breakfast entitlement bridge must remain unconfigured.
+                key_names = {'ACCOUNTING_POS_BREAKFAST_KEY', 'ACCOUNTING_POS_BREAKFAST_URL'}
+                need(all(not vals[app].get(k) for app in ('accounting','accounting_frontend','pos','pos_frontend') for k in key_names))
+                for unit in (('accounting-backend.service','pos-backend.service','pos-sync-worker.service') if require_pos else ('accounting-backend.service',)):
+                    need(not any(runtime_values(unit, key_names).values()))
+                for app, unit in BRIDGE_UNITS.items():
+                    actual = runtime_values(unit, TARGETS)
+                    expected = set(KEY_NAMES) | {URLS[app][0]}
+                    need({k for k in TARGETS if k in actual} == expected)
+                    need(all(hmac.compare_digest(actual[k].encode(), vals[app][k].encode()) for k in expected))
+                return snaps, vals
+
+
+            def pos_transport_state():
+                # This exact POS release uses this generic bridge flag for the catalogue,
+                # recipe integration and sale transport, not a deduction authorization.
+                # Preserve exact flag presence/value privately for both existing services;
+                # never modify or print these values. Missing means the app's default.
+                name = 'INVENTORY_INTEGRATION_ENABLED'
+                state = {unit: runtime_values(unit, {name}) for unit in
+                         ('pos-backend.service', 'pos-sync-worker.service')}
+                allowed = {'true', '1', 'yes', 'on', 'false', '0', 'no', 'off'}
+                need(all(set(values) <= {name} and values.get(name, 'false').strip().lower() in allowed
+                         for values in state.values()))
+                return state
+
+
+            def pos_consumption_guard():
+                # Exact Inventory process_pos_event requires an active POS mapping and
+                # approved, unblocked recipe before writing pos_sale_consumption. Verify
+                # the observed empty baseline in one fixed READ ONLY aggregate query.
+                # The generic POS transport setting is deliberately not treated as this gate.
+                result = json.loads(database("""SELECT json_build_object(
+                  'no_active_mappings', NOT EXISTS(SELECT 1 FROM pos_product_mappings WHERE is_active IS TRUE),
+                  'no_approved_recipes', NOT EXISTS(SELECT 1 FROM recipes WHERE status='approved'),
+                  'no_pos_consumption_or_reversal_docs', NOT EXISTS(SELECT 1 FROM stock_documents WHERE document_type IN ('pos_sale_consumption','pos_sale_reversal')),
+                  'no_pos_sale_events', NOT EXISTS(SELECT 1 FROM pos_sale_events))"""))
+                expected = {'no_active_mappings','no_approved_recipes','no_pos_consumption_or_reversal_docs','no_pos_sale_events'}
+                need(isinstance(result, dict) and set(result) == expected and all(result[k] is True for k in expected))
+                return True
+
+
+            def compare_envs(before, after):
+                need(before.keys() == after.keys())
+                for app in before:
+                    old, ost = before[app]; new, nst = after[app]
+                    need(hmac.compare_digest(old, new))
+                    need((ost.st_dev, ost.st_ino, ost.st_mtime_ns, stat.S_IMODE(ost.st_mode), ost.st_uid, ost.st_gid) ==
+                         (nst.st_dev, nst.st_ino, nst.st_mtime_ns, stat.S_IMODE(nst.st_mode), nst.st_uid, nst.st_gid))
+
+
+            def source_guard(pos_live):
+                pins = {'inventory': INVENTORY, 'operations': OPS_MAIN, 'accounting': ACCOUNTING, 'pos': NEW_POS}
+                for app, sha in pins.items():
+                    need(git(app, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main').split() == [sha, 'refs/heads/main'])
+                need(git('inventory', 'rev-parse', INVENTORY+'^{tree}') == INVENTORY_TREE)
+                need(git('accounting', 'rev-parse', ACCOUNTING+'^{tree}') == ACCOUNTING_TREE)
+                need(git('inventory','rev-parse','HEAD') == INVENTORY)
+                need(git('inventory','status','--porcelain','--untracked-files=no') == '')
+                need(git('pos','rev-parse', NEW_POS+'^{tree}') == POS_TREE)
+                need(git('pos','rev-parse', OLD_POS+'^{tree}') == OLD_POS_TREE)
+                need(git('pos','rev-parse','HEAD') == pos_live)
+                need(git('pos','status','--porcelain','--untracked-files=no') == '')
+                need(os.path.realpath('/opt/accounting-current') == '/opt/accounting-releases/'+ACCOUNTING)
+                need(os.path.realpath('/opt/operations-command-center/current') == '/opt/operations-command-center/releases/'+OPS_LIVE)
+                expected = {'scripts/provision_stock_request_bridge.py','scripts/activate_stock_request_connection.py',
+                            'backend/tests/test_stock_request_bridge_provision.py','backend/tests/test_stock_request_connection_adapter.py',
+                            'docs/STOCK_REQUEST_CONNECTION_ACTIVATION.md'}
+                need(set(git('operations','diff','--name-only',OPS_LIVE,OPS_MAIN).splitlines()) == expected)
+                need(publisher_active() is False)
+
+
+            def read_health(vals, grants, require_pos):
+                # Loopback, verified trusted runtime keys, no redirect or proxy. Only read-only
+                # roster and catalog POST endpoints. Never submit, call grant endpoints, or log bodies.
+                ops = 'http://127.0.0.1:8200'; inv = 'http://127.0.0.1:8300'
+                live = json_request(ops, '/api/livez')
+                need(live.get('status') == 'ok' and live.get('release_sha') == OPS_LIVE)
+                opready = json_request(ops, '/api/readyz')
+                need(opready.get('release_sha') == OPS_LIVE and opready.get('ready') is True
+                     and all(opready['checks'][key]['ok'] is True for key in ('database','migrations','storage','security')))
+                invready = json_request(inv, '/api/v1/ready')
+                need(invready.get('status') == 'ready' and invready.get('database') == 'ok')
+                need(json_request('http://127.0.0.1:8000', '/healthz').get('ok') is True)
+                if require_pos:
+                    need(json_request('http://127.0.0.1:8100', '/readyz').get('sales_ready') is True)
+                    need(json_request('http://127.0.0.1:8100', '/readyz/integrations').get('integrations_ready') is True)
+                roster = json_request(ops, '/api/integrations/stock-request-staff/roster',
+                    headers={'X-Integration-Api-Key': vals['inventory'][KEY_NAMES[0]]}, payload={})
+                need(isinstance(roster,list) and 1 <= len(roster) <= 500)
+                need(all(isinstance(row,dict) and type(row.get('operations_user_id')) is int and row['operations_user_id'] > 0
+                         and isinstance(row.get('display_name'),str) and isinstance(row.get('departments'),list) for row in roster))
+                by_id = {row['operations_user_id']:row for row in roster}; need(len(by_id) == len(roster))
+                for grant in grants['grants']:
+                    who = by_id.get(grant['operations_user_id'], {})
+                    need(who.get('display_name') == grant['display_name'] and 'Front Desk' in who.get('departments',[]))
+                    catalog = json_request(inv, '/api/v1/integrations/stock-requests/catalog',
+                        headers={'X-Integration-Token':vals['operations'][KEY_NAMES[1]]},
+                        payload={'operations_user_id':grant['operations_user_id'],'location_id':grant['location_id']})
+                    need(isinstance(catalog,dict) and set(catalog)=={'locations','location_id','items'})
+                    need(catalog['location_id']==grant['location_id'] and catalog['locations']==[
+                        {'id':grant['location_id'],'name':'Hidden Oasis','grant_revision':1}])
+                    need(isinstance(catalog['items'],list))
+                # If another roster member exists, prove missing grant fails closed without creating a request.
+                others = [row for row in roster if row['operations_user_id'] not in {g['operations_user_id'] for g in grants['grants']}]
+                if others:
+                    result = json_request(inv, '/api/v1/integrations/stock-requests/catalog',
+                        headers={'X-Integration-Token':vals['operations'][KEY_NAMES[1]]},
+                        payload={'operations_user_id':others[0]['operations_user_id'],'location_id':None})
+                    need(result == {'locations':[],'location_id':None,'items':[]})
+
+
+            # Only exact reviewed tracked runtime and dependency/build paths are candidates.
+            TRACKED = ('backend/app', 'backend/alembic', 'backend/alembic.ini', 'frontend/public',
+                       'frontend/package.json', 'frontend/next.config.js')
+            GENERATED = ('backend/.venv', 'frontend/node_modules', 'frontend/.next')
+            SENSITIVE = re.compile(r'(^|/)(?:\.git|\.env[^/]*|uploads?|backups?|secrets?|\.cache|cache)(?:/|$)|\.(?:sqlite3?|db|dump|p12|pfx|key|pem)$', re.I)
+
+
+            def allowed_path(path):
+                try: rel = path.relative_to(APP).as_posix()
+                except ValueError: return False
+                if rel in ('.', 'backend', 'frontend'): return True
+                if SENSITIVE.search(rel): return False
+                return any(rel == prefix or rel.startswith(prefix + '/') for prefix in TRACKED + GENERATED)
+
+
+            def safe_path(path):
+                need(allowed_path(path))
+                need(not path.is_symlink())
+                need(path.resolve() == path)
+                st = path.lstat()
+                need(stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode))
+                return st
+
+
+            def collect_paths():
+                need(APP.is_dir() and APP.resolve()==APP)
+                paths = {APP, APP/'backend', APP/'frontend'}
+                raw=read_command(['git','-C',str(APP),'ls-files','-z','--',*TRACKED]).decode()
+                for name in raw.split('\0'):
+                    if not name:continue
+                    path=APP/name
+                    if not allowed_path(path) or path.is_symlink():continue
+                    safe_path(path); paths.add(path)
+                    for parent in path.parents:
+                        if parent==APP:break
+                        if allowed_path(parent):safe_path(parent);paths.add(parent)
+                for rel in GENERATED:
+                    root=APP/rel
+                    need(root.is_dir() and not root.is_symlink())
+                    safe_path(root);paths.add(root)
+                    for directory,dirs,files in os.walk(root, followlinks=False):
+                        d=Path(directory)
+                        dirs[:]=[name for name in dirs if allowed_path(d/name) and not (d/name).is_symlink()]
+                        for name in dirs+files:
+                            path=d/name
+                            if allowed_path(path) and not path.is_symlink():
+                                safe_path(path);paths.add(path)
+                return sorted(paths,key=lambda x:(len(x.parts),str(x)))
+
+
+            ACCESS_SCRIPT = """import json,os,sys
+            rows=json.load(sys.stdin)
+            print(json.dumps([i for i,(path,mode) in enumerate(rows) if not os.access(path,mode,effective_ids=True)]))
+            """
+
+
+            def inaccessible(paths):
+                rows=[]
+                for path in paths:
+                    st=safe_path(path)
+                    mode=os.R_OK | (os.X_OK if stat.S_ISDIR(st.st_mode) or st.st_mode & stat.S_IXUSR else 0)
+                    rows.append((str(path),mode))
+                result=subprocess.run(['sudo','-n','-u','hiddenoasis','/usr/bin/python3','-c',ACCESS_SCRIPT],
+                    input=json.dumps(rows),text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,timeout=90)
+                ids=json.loads(result.stdout)
+                need(isinstance(ids,list) and len(set(ids))==len(ids) and all(type(i) is int and 0<=i<len(paths) for i in ids))
+                return [paths[i] for i in ids]
+
+
+            def confirm_startup_failure(paths):
+                # Current service status + genuine effective-user read/execute failures; no raw journal text.
+                props=read_command(['systemctl','show','pos-backend.service','--property=ActiveState,Result']).decode()
+                need('Result=exit-code' in props and ('ActiveState=activating' in props or 'ActiveState=failed' in props))
+                raw=read_command(['journalctl','-u','pos-backend.service','-n','500','--no-pager','-o','cat']).decode(errors='replace')
+                categories={name:bool(re.search(pattern,raw,re.I)) for name,pattern in {
+                    'permission':r'permission denied|permissionerror|EACCES|access denied',
+                    'exec':r'203/EXEC|failed at step EXEC|failed to locate executable',
+                    'read_file':r'can.t open file|could not read|file not found|No such file',
+                    'missing_module':r'ModuleNotFoundError|ImportError',
+                    'out_of_space':r'No space left on device',
+                    'read_only_fs':r'Read-only file system',
+                    'migration_unknown':r'Can.t locate revision|ResolutionError',
+                }.items()}
+                failed=inaccessible(paths)
+                essential=[p for p in failed if p==APP or p==APP/'backend' or p.is_relative_to(APP/'backend/app') or p.is_relative_to(APP/'backend/alembic') or p.is_relative_to(APP/'backend/.venv') or p==APP/'backend/alembic.ini']
+                print('POS_CURRENT_JOURNAL_CATEGORIES='+json.dumps(categories,sort_keys=True),flush=True)
+                print('POS_EFFECTIVE_BACKEND_ACCESS_FAILURES='+str(len(essential)),flush=True)
+                print('POS_EFFECTIVE_TOTAL_ACCESS_FAILURES='+str(len(failed)),flush=True)
+                # The actual service user must fail a direct test on an essential exact path.
+                need(essential and not categories['out_of_space'] and not categories['read_only_fs'] and not categories['migration_unknown'])
+                path=essential[0];st=safe_path(path)
+                checks=['-r']+(['-x'] if stat.S_ISDIR(st.st_mode) or st.st_mode & stat.S_IXUSR else [])
+                results=[subprocess.run(['sudo','-n','-u','hiddenoasis','/usr/bin/test',check,str(path)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10).returncode for check in checks]
+                need(all(result in (0,1) for result in results) and 1 in results)
+                need(st.st_uid==0)
+                print('POS_ROOT_OWNED_RUNTIME_ACCESS_FAILURE_CONFIRMED=true',flush=True)
+                return failed
+
+
+            def repair_access(paths, original_failed):
+                # Only root-owned paths that currently fail actual hiddenoasis access, never contents or world permissions.
+                gid=grp.getgrnam('hiddenoasis').gr_gid
+                need(pwd.getpwnam('hiddenoasis').pw_gid==gid)
+                need(original_failed and len(paths)>0)
+                snapshot=tempfile.NamedTemporaryFile(prefix='pos-recovery-permissions-',suffix='.jsonl',dir='/var/tmp',mode='w',delete=False)
+                os.fchmod(snapshot.fileno(),0o600)
+                changed=0
+                def repair_set(failed, dirs):
+                    nonlocal changed
+                    for path in failed:
+                        st=safe_path(path)
+                        if stat.S_ISDIR(st.st_mode)!=dirs:continue
+                        # Disallow special mode bits and non-root-owned modifications. Traverse no symlinks.
+                        need(st.st_uid==0 and not st.st_mode & (stat.S_ISUID|stat.S_ISGID|stat.S_ISVTX))
+                        flags=os.O_RDONLY|os.O_NOFOLLOW|(os.O_DIRECTORY if dirs else 0)
+                        fd=os.open(path,flags)
+                        try:
+                            fresh=os.fstat(fd)
+                            need((fresh.st_dev,fresh.st_ino,fresh.st_uid,fresh.st_gid,fresh.st_mode)==(st.st_dev,st.st_ino,st.st_uid,st.st_gid,st.st_mode))
+                            mode=stat.S_IMODE(st.st_mode)
+                            need(st.st_gid==gid or not mode & stat.S_IWGRP)
+                            newmode=mode|stat.S_IRGRP|(stat.S_IXGRP if dirs or mode & stat.S_IXUSR else 0)
+                            # No ownership-user, world permission, execute-owner or contents changes.
+                            need((newmode & 0o007)==(mode & 0o007) and (newmode & 0o700)==(mode & 0o700))
+                            snapshot.write(json.dumps({'path':str(path),'dev':st.st_dev,'ino':st.st_ino,'uid':st.st_uid,'gid':st.st_gid,'mode':mode})+'\n');snapshot.flush();os.fsync(snapshot.fileno())
+                            os.fchown(fd,0,gid);os.fchmod(fd,newmode)
+                            changed+=1
+                        finally:os.close(fd)
+                try:
+                    # Parent directories first, recompute actual access after each depth before modifying descendants.
+                    for depth in sorted({len(p.parts) for p in original_failed if p.is_dir()}):
+                        current=inaccessible([p for p in paths if len(p.parts)==depth and p.is_dir()])
+                        repair_set(current,True)
+                    current=inaccessible([p for p in paths if p.is_file()])
+                    repair_set(current,False)
+                    need(changed>0 and not inaccessible(paths))
+                    print('POS_ROOT_ONLY_METADATA_REPAIRS='+str(changed),flush=True)
+                finally:snapshot.close()
+
+
+            def start_old_services():
+                # Existing unit configuration only; schema already at this code's head (0015).
+                for unit in ('pos-backend.service','pos-sync-worker.service','pos-frontend.service'):
+                    subprocess.run(['systemctl','reset-failed',unit],check=True,timeout=20)
+                subprocess.run(['systemctl','restart','pos-backend.service'],check=True,timeout=60)
+                for attempt in range(20):
+                    try:
+                        if json_request('http://127.0.0.1:8100','/healthz').get('ok') is True:break
+                    except Exception:pass
+                    time.sleep(1)
+                else:raise RuntimeError('Backend did not recover')
+                subprocess.run(['systemctl','restart','pos-sync-worker.service','pos-frontend.service'],check=True,timeout=60)
+                for unit in ('pos-backend.service','pos-sync-worker.service','pos-frontend.service'):
+                    need(read_command(['systemctl','is-active',unit]).decode()=='active')
+                subprocess.run(['curl','-fsS','--max-time','15','http://127.0.0.1:3100/login','-o','/dev/null'],check=True)
+                subprocess.run(['curl','-fLsS','--max-time','15','https://pos.hiddenoasis.app/login','-o','/dev/null'],check=True)
+
+
+            def main():
+                need(len(sys.argv)==1 and os.geteuid()==0)
+                source_guard(OLD_POS)
+                accounting_entitlement_guard()
+                pos_entitlement_guard(False)
+                need(database('SELECT version_num FROM alembic_version') == '0042_request_departments')
+                need(read_command(['systemctl','show','pos-backup.service','--property=Result','--value']).decode()=='success')
+                before, vals=env_state(False)
+                grants=grant_state()
+                read_health(vals,grants,False)
+                need(pos_consumption_guard())
+                # Exact previous POS unit config and schema; verify current code is clean, do not checkout or rebuild.
+                need(git('pos','status','--porcelain')=='')
+                for unit in ('pos-backend.service','pos-sync-worker.service','pos-frontend.service','pos-backup.service'):
+                    need(Path('/etc/systemd/system',unit).read_bytes()==(APP/'deploy/systemd'/unit).read_bytes())
+                paths=collect_paths()
+                failed=confirm_startup_failure(paths)
+                repair_access(paths,failed)
+                start_old_services()
+                source_guard(OLD_POS)
+                accounting_entitlement_guard();pos_entitlement_guard(False)
+                need(database('SELECT version_num FROM alembic_version')=='0042_request_departments')
+                after,current=env_state(True);compare_envs(before,after)
+                need(grant_state()==grants);need(pos_consumption_guard())
+                expected={'INVENTORY_INTEGRATION_ENABLED':vals['pos']['INVENTORY_INTEGRATION_ENABLED']} if 'INVENTORY_INTEGRATION_ENABLED' in vals['pos'] else {}
+                need(all(v==expected for v in pos_transport_state().values()))
+                read_health(current,grants,True)
+                need(git('pos','status','--porcelain')=='')
+                print('POS_OLD_RELEASE_RECOVERED=true',flush=True)
+                print('ACTIVE_BRIDGE_TRANSPORT_AND_CONFIG_PRESERVED=true',flush=True)
+
+
+            if __name__=='__main__':
+                try:main()
+                except Exception:
+                    print('POS_OLD_RELEASE_RECOVERED=false',file=sys.stderr,flush=True)
+                    sys.exit(1)
+            PYRECOVERY
+            chmod 0600 "$work/recovery.py"
+            /usr/bin/python3 "$work/recovery.py"
+            RECOVER
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then bash "$helper"; else sudo -n bash "$helper"; fi
