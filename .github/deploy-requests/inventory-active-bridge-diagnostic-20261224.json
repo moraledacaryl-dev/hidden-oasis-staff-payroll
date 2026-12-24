@@ -1,0 +1,21 @@
+{
+  "target": "inventory-active-bridge-precheck-readonly-diagnostic",
+  "stopped_run": 51639051946,
+  "stopped_job": 159617021735,
+  "staff_review_base": "102e121bfc28c4901486f65370f360982c3759be",
+  "inventory_main_sha": "0a7ddc591be4120d3cd6e65fe6cf2d52ef690725",
+  "inventory_live_sha": "e6ba0c4d642526af6433a0485811d0c95e5a958d",
+  "inventory_tree": "0aeb91aeff2a7ecb1db927da378216655456d920",
+  "operations_main_sha": "b21ea49452ee9976dab30e0d1ad7e0cfc704785f",
+  "operations_live_sha": "a703196f7d2e920f25e24a414f82ad0ef9290444",
+  "accounting_sha": "58655d89de6f9c57765fcb916486d6e27d66a89c",
+  "pos_sha": "615f1161c654a43856f3def3a4ff5e0bd8db7ccc",
+  "authorized_readonly_diagnostic": true,
+  "deployment_authorized": false,
+  "backup_authorized": false,
+  "config_changes_authorized": false,
+  "db_writes_authorized": false,
+  "business_writes_authorized": false,
+  "financial_changes_authorized": false,
+  "secrets_logging_authorized": false
+}
