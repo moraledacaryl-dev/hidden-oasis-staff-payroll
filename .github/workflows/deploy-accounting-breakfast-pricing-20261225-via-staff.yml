@@ -164,6 +164,8 @@ jobs:
               chmod 0700 "$work/prepare-accounting-release.sh"
               SOURCE_ROOT="$ACCT" bash "$work/prepare-accounting-release.sh" "$ACCOUNTING_SHA"
             fi
+            grep -Fx 'alembic_head=0018_staff_password_change' /opt/accounting-current/.release-manifest >/dev/null
+            grep -Fx 'alembic_head=0018_staff_password_change' "$REL/.release-manifest" >/dev/null
             bash "$REL/scripts/release/activate-release.sh" "$ACCOUNTING_SHA"
             test "$(readlink -f /opt/accounting-current)" = "$REL"
             curl -fsS http://127.0.0.1:8000/healthz >/dev/null
@@ -201,16 +203,18 @@ jobs:
                 'operations': Path('/etc/hiddenoasis/operations.env'),
                 'inventory': Path('/etc/hiddenoasis/inventory-backend.env'),
                 'inventory_frontend': Path('/etc/hiddenoasis/inventory-frontend.env'),
+                'accounting': Path('/etc/hiddenoasis/accounting-backend.env'),
+                'accounting_frontend': Path('/etc/hiddenoasis/accounting-frontend.env'),
             }
             BRIDGE_UNITS = {'operations': 'operations-backend.service', 'inventory': 'hiddenoasis-inventory-backend.service'}
             FRONT_DESK_NAMES = {'Front Desk Lead', 'Pergie Mejares'}
             INVENTORY = '0a7ddc591be4120d3cd6e65fe6cf2d52ef690725'
-            OLD_INVENTORY_TREE = '0aeb91aeff2a7ecb1db927da378216655456d920'
+            INVENTORY_TREE = '0aeb91aeff2a7ecb1db927da378216655456d920'
             ACCOUNTING_TREE = '88966f7eb4295b93ac5dd373c95beab6dc991dd9'
             NEW_ACCOUNTING = 'aab84f0278386b9fdee331dacd455f60bf983673'
             OPS_LIVE = 'a703196f7d2e920f25e24a414f82ad0ef9290444'
             OPS_MAIN = 'b21ea49452ee9976dab30e0d1ad7e0cfc704785f'
-            ACCOUNTING = '58655d89de6f9c57765fcb916486d6e27d66a89c'
+            OLD_ACCOUNTING = '58655d89de6f9c57765fcb916486d6e27d66a89c'
             POS = '615f1161c654a43856f3def3a4ff5e0bd8db7ccc'
             
             
@@ -269,6 +273,11 @@ jobs:
                 vals = {app: parse_env(snap[0]) for app, snap in snaps.items()}
                 need(_state({app: vals[app] for app in APPS}) is True)
                 need(not (vals['inventory'].get('OWNER_EMAIL') and vals['inventory'].get('OWNER_PASSWORD')))
+                # The separate breakfast entitlement bridge must remain unconfigured.
+                key_names = {'ACCOUNTING_POS_BREAKFAST_KEY', 'ACCOUNTING_POS_BREAKFAST_URL'}
+                need(all(not vals['accounting'].get(k) for k in key_names))
+                for unit in ('accounting-backend.service', 'pos-backend.service', 'pos-sync-worker.service'):
+                    need(not any(runtime_values(unit, key_names).values()))
                 for app, unit in BRIDGE_UNITS.items():
                     actual = runtime_values(unit, TARGETS)
                     expected = set(KEY_NAMES) | {URLS[app][0]}
