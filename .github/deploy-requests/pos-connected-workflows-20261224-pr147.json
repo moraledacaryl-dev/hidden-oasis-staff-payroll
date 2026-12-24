@@ -1,0 +1,6 @@
+{
+  "target": "pos-production",
+  "release_sha": "615f1161c654a43856f3def3a4ff5e0bd8db7ccc",
+  "previous_sha": "425a65d6230cf56468db86d348b8a6ab06ddc5f2",
+  "accounting_sha": "58655d89de6f9c57765fcb916486d6e27d66a89c"
+}
