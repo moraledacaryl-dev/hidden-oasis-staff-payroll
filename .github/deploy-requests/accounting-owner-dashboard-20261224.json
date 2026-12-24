@@ -1,0 +1,9 @@
+{
+  "target": "accounting-owner-dashboard-production",
+  "accounting_sha": "b3f6d639c3f0386c75fefa08fbfec9f096c5d6f5",
+  "inventory_sha": "4a643d70fc4ce1d21f923f4d72893b1d076b31b0",
+  "operations_sha": "59435c3d2a06eba35b70e861f08a41cd168a957b",
+  "financial_data_changes_authorized": false,
+  "provision_scoped_config_authorized": false,
+  "enable_reference_only_publisher": false
+}
