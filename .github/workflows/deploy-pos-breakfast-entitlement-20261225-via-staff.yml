@@ -1,0 +1,490 @@
+name: Verified POS dated breakfast entitlement (default disabled) release via Staff
+
+# Definition only, inert until a separately reviewed exact request is added.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/pos-breakfast-entitlement-20261225.json'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - name: Verify separate request and exact current quality gates
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+          ACCOUNTING_SHA: d4622869c395867e0ef97299b87b5d5c4f0e31ac
+          POS_CANDIDATE: 7fe07e4b35fd3b634a1e912007bd60e08ec2b8a4
+          ACCOUNTING_TREE: 43b8ecfe5bdc3644f6518295f2b4254ba29124c2
+          POS_OLD: 615f1161c654a43856f3def3a4ff5e0bd8db7ccc
+          INVENTORY_SHA: 0a7ddc591be4120d3cd6e65fe6cf2d52ef690725
+          OPERATIONS_LIVE_SHA: a703196f7d2e920f25e24a414f82ad0ef9290444
+          OPERATIONS_MAIN_SHA: b21ea49452ee9976dab30e0d1ad7e0cfc704785f
+          POS_SHA: efeefc8b385874f8e7d63dd506baa5931e71bd8d
+          POS_TREE: 19f91085704e701d84aaa360009c790fcac636ee
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor 5a3ca1f7d151156477bb5c78cd06e44dc9a60f56 "$BEFORE_SHA"
+          request=".github/deploy-requests/pos-breakfast-entitlement-20261225.json"
+          test "$(git diff --name-only "$BEFORE_SHA" "$RUN_SHA")" = "$request"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" -- "$request" | grep -Fx "$request" >/dev/null
+          test "$(jq -er .target "$request")" = pos-breakfast-entitlement-code-production
+          test "$(jq -er .staff_review_base "$request")" = 5a3ca1f7d151156477bb5c78cd06e44dc9a60f56
+          test "$(jq -er .accounting_sha "$request")" = "$ACCOUNTING_SHA"
+          test "$(jq -er .pos_reviewed_candidate "$request")" = "$POS_CANDIDATE"
+          test "$(jq -er .accounting_tree "$request")" = "$ACCOUNTING_TREE"
+          test "$(jq -er .previous_pos_sha "$request")" = "$POS_OLD"
+          test "$(jq -er .inventory_sha "$request")" = "$INVENTORY_SHA"
+          test "$(jq -er .operations_live_sha "$request")" = "$OPERATIONS_LIVE_SHA"
+          test "$(jq -er .operations_main_sha "$request")" = "$OPERATIONS_MAIN_SHA"
+          test "$(jq -er .pos_sha "$request")" = "$POS_SHA"
+          test "$(jq -er .pos_tree "$request")" = "$POS_TREE"
+          test "$(jq -er .previous_pos_schema_revision "$request")" = 0015_order_create_idempotency
+          test "$(jq -er .pos_schema_revision "$request")" = 0016_breakfast_reservation
+          test "$(jq -er .accounting_schema_revision "$request")" = 0019_breakfast_entitlement
+          jq -e '.owner_approved_release == true and .default_disabled_entitlement_code_only == true and .require_zero_entitlement_rows == true and .require_zero_pos_consumption_baseline == true and .create_grants == false and .classify_items == false and .preserve_existing_active_bridge == true and .preserve_existing_two_grants == true and .financial_data_changes_authorized == false and .provision_scoped_config_authorized == false and .enable_reference_only_publisher == false and .enable_auto_deductions == false and .preserve_existing_pos_transport == true and .enable_breakfast_entitlement_bridge == false' "$request" >/dev/null
+          test "$(gh api "repos/moraledacaryl-dev/accounting-program-online/git/commits/$ACCOUNTING_SHA" --jq .tree.sha)" = "$ACCOUNTING_TREE"
+          for sha in "$POS_SHA" "$POS_CANDIDATE"; do
+            test "$(gh api "repos/moraledacaryl-dev/pos-cloud-online/git/commits/$sha" --jq .tree.sha)" = "$POS_TREE"
+          done
+          verify_runs() {
+            local repo="$1" sha="$2" event="$3"; shift 3
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            if [[ "$event" == push ]]; then test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$sha"; fi
+            local runs name
+            runs="$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=$event&per_page=100")"
+            for name in "$@"; do
+              jq -e --arg name "$name" --arg sha "$sha" --arg event "$event" '
+                [.workflow_runs[] | select(.name==$name and .head_sha==$sha and .event==$event and ($event!="push" or .head_branch=="main"))]
+                | sort_by((.run_started_at // .created_at),.id,(.run_attempt//1)) | last
+                | .status=="completed" and .conclusion=="success"
+              ' <<<"$runs" >/dev/null
+              echo "QUALITY GATE PASS: $repo $name $event"
+            done
+          }
+          verify_runs moraledacaryl-dev/pos-cloud-online "$POS_CANDIDATE" pull_request 'CI' 'Production-equivalent CI' 'Container parity CI' 'Role matrix recertification' 'Pass 16 isolated staging runtime' 'Pass 16 isolated synthetic restore' 'Pass 16 Accounting HTTP outage and replay' 'Pass 16 Inventory HTTP outage and replay' 'POS employee training'
+          verify_runs moraledacaryl-dev/accounting-program-online "$ACCOUNTING_SHA" push 'CI' 'Pass 71 DR Contract' 'Accounting Journal Review Production Smoke'
+          verify_runs moraledacaryl-dev/inventory-procurement "$INVENTORY_SHA" push 'CI' 'Browser Acceptance' 'Resilience Assurance' 'Deployment Validation' 'Native Deployment Validation' 'Visual Certification'
+          verify_runs moraledacaryl-dev/operations-command-center "$OPERATIONS_MAIN_SHA" push 'Verify' 'Security Audit'
+          verify_runs moraledacaryl-dev/pos-cloud-online "$POS_SHA" push 'CI' 'Production-equivalent CI' 'Container parity CI' 'Role matrix recertification' 'Pass 16 isolated staging runtime' 'Pass 16 isolated synthetic restore' 'Pass 16 Accounting HTTP outage and replay' 'Pass 16 Inventory HTTP outage and replay'
+  deploy-pos-only:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 120
+    steps:
+      - name: Require protected production connection
+        shell: bash
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$SERVER_HOST" && test -n "$SERVER_USER" && test -n "$SERVER_SSH_KEY"
+      - name: Run canonical POS-only deployment with active bridge invariants
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        env:
+          POS_SHA: efeefc8b385874f8e7d63dd506baa5931e71bd8d
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          envs: POS_SHA
+          command_timeout: 110m
+          script: |
+            set -euo pipefail
+            helper="$(mktemp /tmp/hiddenoasis-pos-breakfast.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'RELEASE'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            POS_SHA="$1"
+            [[ "$POS_SHA" == efeefc8b385874f8e7d63dd506baa5931e71bd8d ]]
+            ACCT=/opt/accounting-program-online
+            INV=/opt/inventory-procurement-online
+            OPS=/root/repos/operations-command-center
+            POS=/opt/pos-cloud-online
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            # Also exclude a concurrent native Accounting release while POS depends on its exact schema.
+            test -d /run/hiddenoasis-accounting-release
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            for app in "$ACCT" "$INV" "$OPS" "$POS"; do
+              test -d "$app/.git"
+              git -C "$app" fetch --no-tags origin main
+            done
+            test "$(git -C "$ACCT" rev-parse origin/main)" = d4622869c395867e0ef97299b87b5d5c4f0e31ac
+            test "$(git -C "$POS" rev-parse origin/main)" = "$POS_SHA"
+            test "$(git -C "$POS" rev-parse "$POS_SHA^{tree}")" = 19f91085704e701d84aaa360009c790fcac636ee
+            test "$(git -C "$OPS" rev-parse origin/main)" = b21ea49452ee9976dab30e0d1ad7e0cfc704785f
+            work="$(mktemp -d /tmp/hiddenoasis-pos-active-guard.XXXXXXXX)"
+            trap 'rm -rf "$work"' EXIT
+            for file in provision_scoped_integrations.py provision_stock_request_bridge.py activate_stock_request_connection.py; do
+              git -C "$OPS" show "b21ea49452ee9976dab30e0d1ad7e0cfc704785f:scripts/$file" > "$work/$file"
+              chmod 0600 "$work/$file"
+              test "$(git -C "$OPS" hash-object "$work/$file")" = "$(git -C "$OPS" rev-parse "b21ea49452ee9976dab30e0d1ad7e0cfc704785f:scripts/$file")"
+            done
+            cat > "$work/native-pos.sh" <<'NATIVE'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            POS_SHA="$1"
+            test "$POS_SHA" = "efeefc8b385874f8e7d63dd506baa5931e71bd8d"
+            APP_DIR=/opt/pos-cloud-online
+            test "$(readlink -f /opt/accounting-current)" = "/opt/accounting-releases/d4622869c395867e0ef97299b87b5d5c4f0e31ac"
+            test "$(git -C "$APP_DIR" rev-parse HEAD)" = 615f1161c654a43856f3def3a4ff5e0bd8db7ccc
+            test -z "$(git -C "$APP_DIR" status --porcelain)"
+            test "$(git -C "$APP_DIR" rev-parse origin/main)" = "$POS_SHA"
+            test "$(git -C "$APP_DIR" rev-parse "$POS_SHA^{tree}")" = 19f91085704e701d84aaa360009c790fcac636ee
+            workdir="$(mktemp -d /tmp/pos-exact-entitlement.XXXXXXXX)"
+            trap 'rm -rf "$workdir"' EXIT
+            for path in scripts/deploy-release.sh scripts/production-certify.sh scripts/deploy-target-gate.py; do
+              git -C "$APP_DIR" show "$POS_SHA:$path" > "$workdir/$(basename "$path")"
+              test "$(git -C "$APP_DIR" hash-object "$workdir/$(basename "$path")")" = "$(git -C "$APP_DIR" rev-parse "$POS_SHA:$path")"
+            done
+            chmod 0700 "$workdir"/*
+            EXPECTED_COMMIT="$POS_SHA" \
+              TARGET_ENVIRONMENT=production \
+              PUBLIC_BASE=https://pos.hiddenoasis.app \
+              ALLOW_ACCOUNTING_UNAVAILABLE=false \
+              CONFIRM_DEPLOY=YES \
+              CERTIFICATION_SCRIPT="$workdir/production-certify.sh" \
+              DEPLOY_TARGET_GATE_SCRIPT="$workdir/deploy-target-gate.py" \
+              bash "$workdir/deploy-release.sh"
+            test "$(git -C "$APP_DIR" rev-parse HEAD)" = "$POS_SHA"
+            evidence="/var/lib/hiddenoasis-pos/deploy-evidence/$POS_SHA.txt"
+            test -r "$evidence"
+            grep -Fx 'result=passed' "$evidence" >/dev/null
+            grep -Fx "deployed_commit=$POS_SHA" "$evidence" >/dev/null
+            grep -Fx 'target_environment=production' "$evidence" >/dev/null
+            grep -Fx 'backup=completed-before-deploy' "$evidence" >/dev/null
+            grep -Fx 'accounting_unavailable_accepted=false' "$evidence" >/dev/null
+            echo "POS_PRODUCTION_BACKUP_VERIFIED sha=$POS_SHA"
+            curl -fsS http://127.0.0.1:8100/healthz >/dev/null
+            curl -fsS http://127.0.0.1:3100/login >/dev/null
+            curl -fLsS --max-time 25 https://pos.hiddenoasis.app/login -o /dev/null
+            NATIVE
+            chmod 0700 "$work/native-pos.sh"
+            cat > "$work/active_guard.py" <<'PYGUARD'
+            #!/usr/bin/env python3
+            """Read-only bridge checks around the canonical POS installer.
+            
+            Not an executable deployment authorization. Run only from reviewed protected Staff
+            workflow after exact main+tree certification. Never run on live from this review copy.
+            """
+            import hmac
+            import json
+            import os
+            from pathlib import Path
+            import re
+            import stat
+            import subprocess
+            import sys
+            
+            from provision_scoped_integrations import read_env, parse_env
+            from provision_stock_request_bridge import APPS, KEY_NAMES, TARGETS, URLS, _state
+            from activate_stock_request_connection import json_request, publisher_active
+            
+            REPOS = {
+                'inventory': '/opt/inventory-procurement-online',
+                'operations': '/root/repos/operations-command-center',
+                'accounting': '/opt/accounting-program-online',
+                'pos': '/opt/pos-cloud-online',
+            }
+            ENV_FILES = {
+                'operations': Path('/etc/hiddenoasis/operations.env'),
+                'inventory': Path('/etc/hiddenoasis/inventory-backend.env'),
+                'inventory_frontend': Path('/etc/hiddenoasis/inventory-frontend.env'),
+                'accounting': Path('/etc/hiddenoasis/accounting-backend.env'),
+                'accounting_frontend': Path('/etc/hiddenoasis/accounting-frontend.env'),
+                'pos': Path('/etc/hiddenoasis/pos-backend.env'),
+                'pos_frontend': Path('/etc/hiddenoasis/pos-frontend.env'),
+            }
+            BRIDGE_UNITS = {'operations': 'operations-backend.service', 'inventory': 'hiddenoasis-inventory-backend.service'}
+            FRONT_DESK_NAMES = {'Front Desk Lead', 'Pergie Mejares'}
+            INVENTORY = '0a7ddc591be4120d3cd6e65fe6cf2d52ef690725'
+            INVENTORY_TREE = '0aeb91aeff2a7ecb1db927da378216655456d920'
+            ACCOUNTING_TREE = '43b8ecfe5bdc3644f6518295f2b4254ba29124c2'
+            ACCOUNTING = 'd4622869c395867e0ef97299b87b5d5c4f0e31ac'
+            OPS_LIVE = 'a703196f7d2e920f25e24a414f82ad0ef9290444'
+            OPS_MAIN = 'b21ea49452ee9976dab30e0d1ad7e0cfc704785f'
+            OLD_POS = '615f1161c654a43856f3def3a4ff5e0bd8db7ccc'
+            NEW_POS = 'efeefc8b385874f8e7d63dd506baa5931e71bd8d'
+            POS_TREE = '19f91085704e701d84aaa360009c790fcac636ee'
+            
+            
+            def need(condition):
+                if not condition:
+                    raise RuntimeError('Guard failed')
+            
+            
+            def read_command(args, timeout=20):
+                return subprocess.run(args, check=True, timeout=timeout, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'}).stdout.strip()
+            
+            
+            def git(app, *args):
+                return read_command(['git', '-C', REPOS[app], *args]).decode()
+            
+            
+            def database(sql):
+                # Fixed read-only query; no values/rows printed or passed in arguments except SQL.
+                # The protected wrapper does not change grants, classifications, stock or finance.
+                result = read_command(['sudo', '-u', 'postgres', 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+                                       '-d', 'hiddenoasis_inventory_live', '-Atqc',
+                                       'BEGIN READ ONLY; ' + sql + '; COMMIT;'])
+                return result.decode()
+            
+            
+            def accounting_database(sql):
+                # Only fixed aggregate, read-only schema checks; never read booking/customer data.
+                result = read_command(['sudo', '-u', 'postgres', 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+                                       '-d', 'hiddenoasis_erp_live', '-Atqc',
+                                       'BEGIN READ ONLY; ' + sql + '; COMMIT;'])
+                return result.decode()
+            
+            
+            def accounting_entitlement_guard():
+                need(accounting_database('SELECT version_num FROM alembic_version') == '0019_breakfast_entitlement')
+                for table in ('breakfast_allowances', 'breakfast_reservations', 'breakfast_guest_slots'):
+                    need(accounting_database("SELECT to_regclass('public." + table + "') IS NOT NULL") == 't')
+                    need(accounting_database('SELECT COUNT(*) FROM public.' + table) == '0')
+                print('ACCOUNTING_ENTITLEMENT_SCHEMA_EMPTY=true', flush=True)
+            
+            
+            def pos_database(sql):
+                # Fixed, read-only aggregate schema and new-evidence checks; never read existing order details.
+                result = read_command(['sudo', '-u', 'postgres', 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+                                       '-d', 'hiddenoasis_pos_live', '-Atqc',
+                                       'BEGIN READ ONLY; ' + sql + '; COMMIT;'])
+                return result.decode()
+            
+            
+            def pos_entitlement_guard(migrated):
+                expected = '0016_breakfast_reservation' if migrated else '0015_order_create_idempotency'
+                need(pos_database('SELECT version_num FROM alembic_version') == expected)
+                columns = " FROM information_schema.columns WHERE table_schema='public' AND table_name='pos_orders' AND column_name IN ('breakfast_reservation_id','breakfast_booking_key')"
+                need(pos_database('SELECT COUNT(*)' + columns) == ('2' if migrated else '0'))
+                if migrated:
+                    need(pos_database('SELECT COUNT(*)' + columns + " AND is_nullable='YES'") == '2')
+                    need(pos_database("SELECT COUNT(*) FROM public.pos_orders WHERE breakfast_reservation_id IS NOT NULL OR breakfast_booking_key IS NOT NULL") == '0')
+                    need(pos_database("SELECT COUNT(*) FROM pg_indexes WHERE schemaname='public' AND tablename='pos_orders' AND indexname='uq_pos_breakfast_reservation' AND indexdef LIKE 'CREATE UNIQUE INDEX%'") == '1')
+                need(pos_database("SELECT COUNT(*) FROM public.sync_outbox_events WHERE event_type='breakfast.redemption.link'") == '0')
+                print('POS_ENTITLEMENT_SCHEMA_' + ('MIGRATED_EMPTY' if migrated else 'PRECHECK') + '=true', flush=True)
+            
+            
+            def grant_state():
+                data = json.loads(database('''SELECT json_build_object(
+                  'grants', COALESCE((SELECT json_agg(row_to_json(g) ORDER BY g.id) FROM operations_stock_request_grants g), '[]'::json),
+                  'locations', COALESCE((SELECT json_agg(json_build_object('id',l.id,'name',l.name) ORDER BY l.id) FROM locations l WHERE l.is_active), '[]'::json))'''))
+                rows, locations = data['grants'], data['locations']
+                need(len(rows) == 2 and len(locations) == 1 and locations[0]['name'] == 'Hidden Oasis')
+                need({r['display_name'] for r in rows} == FRONT_DESK_NAMES)
+                need(len({r['operations_user_id'] for r in rows}) == 2)
+                need(all(r['enabled'] is True and type(r['revision']) is int and r['revision'] == 1
+                         and r['department_name'] == 'Front Desk' and r['location_id'] == locations[0]['id'] for r in rows))
+                return data
+            
+            
+            def runtime_values(unit, keys):
+                pid = read_command(['systemctl', 'show', '--property', 'MainPID', '--value', unit]).decode()
+                need(re.fullmatch(r'[1-9][0-9]*', pid))
+                raw = Path(f'/proc/{pid}/environ').read_bytes()
+                vals = {}
+                for entry in raw.split(b'\0'):
+                    key, sep, value = entry.partition(b'=')
+                    if sep and key in {k.encode() for k in keys}:
+                        key = key.decode('utf-8', errors='strict')
+                        need(key not in vals)
+                        vals[key] = value.decode('utf-8', errors='strict')
+                return vals
+            
+            
+            def env_state():
+                snaps = {app: read_env(path, 0) for app, path in ENV_FILES.items()}
+                vals = {app: parse_env(snap[0]) for app, snap in snaps.items()}
+                need(_state({app: vals[app] for app in APPS}) is True)
+                need(not (vals['inventory'].get('OWNER_EMAIL') and vals['inventory'].get('OWNER_PASSWORD')))
+                # The separate breakfast entitlement bridge must remain unconfigured.
+                key_names = {'ACCOUNTING_POS_BREAKFAST_KEY', 'ACCOUNTING_POS_BREAKFAST_URL'}
+                need(all(not vals[app].get(k) for app in ('accounting','accounting_frontend','pos','pos_frontend') for k in key_names))
+                for unit in ('accounting-backend.service', 'pos-backend.service', 'pos-sync-worker.service'):
+                    need(not any(runtime_values(unit, key_names).values()))
+                for app, unit in BRIDGE_UNITS.items():
+                    actual = runtime_values(unit, TARGETS)
+                    expected = set(KEY_NAMES) | {URLS[app][0]}
+                    need({k for k in TARGETS if k in actual} == expected)
+                    need(all(hmac.compare_digest(actual[k].encode(), vals[app][k].encode()) for k in expected))
+                return snaps, vals
+            
+            
+            def pos_transport_state():
+                # This exact POS release uses this generic bridge flag for the catalogue,
+                # recipe integration and sale transport, not a deduction authorization.
+                # Preserve exact flag presence/value privately for both existing services;
+                # never modify or print these values. Missing means the app's default.
+                name = 'INVENTORY_INTEGRATION_ENABLED'
+                state = {unit: runtime_values(unit, {name}) for unit in
+                         ('pos-backend.service', 'pos-sync-worker.service')}
+                allowed = {'true', '1', 'yes', 'on', 'false', '0', 'no', 'off'}
+                need(all(set(values) <= {name} and values.get(name, 'false').strip().lower() in allowed
+                         for values in state.values()))
+                return state
+            
+            
+            def pos_consumption_guard():
+                # Exact Inventory process_pos_event requires an active POS mapping and
+                # approved, unblocked recipe before writing pos_sale_consumption. Verify
+                # the observed empty baseline in one fixed READ ONLY aggregate query.
+                # The generic POS transport setting is deliberately not treated as this gate.
+                result = json.loads(database("""SELECT json_build_object(
+                  'no_active_mappings', NOT EXISTS(SELECT 1 FROM pos_product_mappings WHERE is_active IS TRUE),
+                  'no_approved_recipes', NOT EXISTS(SELECT 1 FROM recipes WHERE status='approved'),
+                  'no_pos_consumption_or_reversal_docs', NOT EXISTS(SELECT 1 FROM stock_documents WHERE document_type IN ('pos_sale_consumption','pos_sale_reversal')),
+                  'no_pos_sale_events', NOT EXISTS(SELECT 1 FROM pos_sale_events))"""))
+                expected = {'no_active_mappings','no_approved_recipes','no_pos_consumption_or_reversal_docs','no_pos_sale_events'}
+                need(isinstance(result, dict) and set(result) == expected and all(result[k] is True for k in expected))
+                return True
+            
+            
+            def compare_envs(before, after):
+                need(before.keys() == after.keys())
+                for app in before:
+                    old, ost = before[app]; new, nst = after[app]
+                    need(hmac.compare_digest(old, new))
+                    need((ost.st_dev, ost.st_ino, ost.st_mtime_ns, stat.S_IMODE(ost.st_mode), ost.st_uid, ost.st_gid) ==
+                         (nst.st_dev, nst.st_ino, nst.st_mtime_ns, stat.S_IMODE(nst.st_mode), nst.st_uid, nst.st_gid))
+            
+            
+            def source_guard(pos_live):
+                pins = {'inventory': INVENTORY, 'operations': OPS_MAIN, 'accounting': ACCOUNTING, 'pos': NEW_POS}
+                for app, sha in pins.items():
+                    need(git(app, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main').split() == [sha, 'refs/heads/main'])
+                need(git('inventory', 'rev-parse', INVENTORY+'^{tree}') == INVENTORY_TREE)
+                need(git('accounting', 'rev-parse', ACCOUNTING+'^{tree}') == ACCOUNTING_TREE)
+                need(git('inventory','rev-parse','HEAD') == INVENTORY)
+                need(git('inventory','status','--porcelain','--untracked-files=no') == '')
+                need(git('pos','rev-parse', NEW_POS+'^{tree}') == POS_TREE)
+                need(git('pos','rev-parse','HEAD') == pos_live)
+                need(git('pos','status','--porcelain','--untracked-files=no') == '')
+                need(os.path.realpath('/opt/accounting-current') == '/opt/accounting-releases/'+ACCOUNTING)
+                need(os.path.realpath('/opt/operations-command-center/current') == '/opt/operations-command-center/releases/'+OPS_LIVE)
+                expected = {'scripts/provision_stock_request_bridge.py','scripts/activate_stock_request_connection.py',
+                            'backend/tests/test_stock_request_bridge_provision.py','backend/tests/test_stock_request_connection_adapter.py',
+                            'docs/STOCK_REQUEST_CONNECTION_ACTIVATION.md'}
+                need(set(git('operations','diff','--name-only',OPS_LIVE,OPS_MAIN).splitlines()) == expected)
+                need(publisher_active() is False)
+            
+            
+            def read_health(vals, grants):
+                # Loopback, verified trusted runtime keys, no redirect or proxy. Only read-only
+                # roster and catalog POST endpoints. Never submit, call grant endpoints, or log bodies.
+                ops = 'http://127.0.0.1:8200'; inv = 'http://127.0.0.1:8300'
+                live = json_request(ops, '/api/livez')
+                need(live.get('status') == 'ok' and live.get('release_sha') == OPS_LIVE)
+                opready = json_request(ops, '/api/readyz')
+                need(opready.get('release_sha') == OPS_LIVE and opready.get('ready') is True
+                     and all(opready['checks'][key]['ok'] is True for key in ('database','migrations','storage','security')))
+                invready = json_request(inv, '/api/v1/ready')
+                need(invready.get('status') == 'ready' and invready.get('database') == 'ok')
+                need(json_request('http://127.0.0.1:8000', '/healthz').get('ok') is True)
+                need(json_request('http://127.0.0.1:8100', '/readyz').get('sales_ready') is True)
+                need(json_request('http://127.0.0.1:8100', '/readyz/integrations').get('integrations_ready') is True)
+                roster = json_request(ops, '/api/integrations/stock-request-staff/roster',
+                    headers={'X-Integration-Api-Key': vals['inventory'][KEY_NAMES[0]]}, payload={})
+                need(isinstance(roster,list) and 1 <= len(roster) <= 500)
+                need(all(isinstance(row,dict) and type(row.get('operations_user_id')) is int and row['operations_user_id'] > 0
+                         and isinstance(row.get('display_name'),str) and isinstance(row.get('departments'),list) for row in roster))
+                by_id = {row['operations_user_id']:row for row in roster}; need(len(by_id) == len(roster))
+                for grant in grants['grants']:
+                    who = by_id.get(grant['operations_user_id'], {})
+                    need(who.get('display_name') == grant['display_name'] and 'Front Desk' in who.get('departments',[]))
+                    catalog = json_request(inv, '/api/v1/integrations/stock-requests/catalog',
+                        headers={'X-Integration-Token':vals['operations'][KEY_NAMES[1]]},
+                        payload={'operations_user_id':grant['operations_user_id'],'location_id':grant['location_id']})
+                    need(isinstance(catalog,dict) and set(catalog)=={'locations','location_id','items'})
+                    need(catalog['location_id']==grant['location_id'] and catalog['locations']==[
+                        {'id':grant['location_id'],'name':'Hidden Oasis','grant_revision':1}])
+                    need(isinstance(catalog['items'],list))
+                # If another roster member exists, prove missing grant fails closed without creating a request.
+                others = [row for row in roster if row['operations_user_id'] not in {g['operations_user_id'] for g in grants['grants']}]
+                if others:
+                    result = json_request(inv, '/api/v1/integrations/stock-requests/catalog',
+                        headers={'X-Integration-Token':vals['operations'][KEY_NAMES[1]]},
+                        payload={'operations_user_id':others[0]['operations_user_id'],'location_id':None})
+                    need(result == {'locations':[],'location_id':None,'items':[]})
+            
+            
+            def main():
+                need(len(sys.argv)==2 and os.geteuid()==0)
+                native = Path(sys.argv[1])
+                need(native.is_file() and not native.is_symlink())
+                source_guard(OLD_POS)
+                accounting_entitlement_guard()
+                pos_entitlement_guard(False)
+                need(database('SELECT version_num FROM alembic_version') == '0042_request_departments')
+                before, vals = env_state()
+                grants = grant_state()
+                read_health(vals, grants)
+                transport = pos_transport_state()
+                need(pos_consumption_guard())
+                print('ACTIVE_BRIDGE_PRECHECK=true', flush=True)
+                # Native POS release requires predeploy certification and production backup before checkout and additive migration. Existing rollback restores code only; no automatic production database restore.
+                subprocess.run(['bash',str(native),NEW_POS],check=True,timeout=100*60)
+                source_guard(NEW_POS)
+                accounting_entitlement_guard()
+                pos_entitlement_guard(True)
+                need(database('SELECT version_num FROM alembic_version') == '0042_request_departments')
+                after, current = env_state()
+                compare_envs(before,after)
+                need(grant_state()==grants)
+                read_health(current,grants)
+                need(pos_transport_state()==transport)
+                need(pos_consumption_guard())
+                print('ACTIVE_BRIDGE_AND_POS_TRANSPORT_PRESERVED=true', flush=True)
+                print('POS_BREAKFAST_ENTITLEMENT_CODE_RELEASE_VERIFIED=true', flush=True)
+            
+            
+            if __name__ == '__main__':
+                try:
+                    main()
+                except BaseException:
+                    print('POS_BREAKFAST_ENTITLEMENT_CODE_RELEASE_VERIFIED=false', file=sys.stderr, flush=True)
+                    sys.exit(1)
+            PYGUARD
+            chmod 0600 "$work/active_guard.py"
+            /usr/bin/python3 "$work/active_guard.py" "$work/native-pos.sh"
+            curl -fsS --max-time 15 https://operations.hiddenoasis.app/api/readyz >/dev/null
+            curl -fsS --max-time 15 https://inventory.hiddenoasis.app/api/v1/ready >/dev/null
+            curl -fsS --max-time 15 https://accounting.hiddenoasis.app/healthz >/dev/null
+            curl -fsS --max-time 15 https://pos.hiddenoasis.app/readyz >/dev/null
+            echo "POS_BREAKFAST_ENTITLEMENT_CODE_RELEASE_PASS sha=$POS_SHA"
+            echo "INVENTORY_OPERATIONS_ACCOUNTING_UNCHANGED_AND_NO_CONFIG_OR_GRANT_CHANGES"
+            RELEASE
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              bash "$helper" "$POS_SHA"
+            else
+              sudo -n bash "$helper" "$POS_SHA"
+            fi
