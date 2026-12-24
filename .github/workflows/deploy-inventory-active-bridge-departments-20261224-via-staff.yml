@@ -1,0 +1,375 @@
+name: Verified Inventory department-safe active stock-request bridge release via Staff
+
+# Protected definition only. The exact merged Inventory main pin and all
+# candidate and main gates are independently certified before release.
+# A separately approved request must be added in a later protected Staff PR.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/inventory-active-bridge-departments-20261224.json'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    outputs:
+      inventory_sha: ${{ steps.exact.outputs.inventory_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - id: exact
+        name: Verify independently approved request, exact reviewed tree and all current quality gates
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+          INVENTORY_SHA: 0a7ddc591be4120d3cd6e65fe6cf2d52ef690725
+          INVENTORY_CANDIDATE: 514d3d761b2d481e790b0ea94f3d88f1873aad97
+          EXPECTED_INVENTORY_TREE: 0aeb91aeff2a7ecb1db927da378216655456d920
+          OLD_INVENTORY_SHA: e6ba0c4d642526af6433a0485811d0c95e5a958d
+          OPERATIONS_LIVE_SHA: a703196f7d2e920f25e24a414f82ad0ef9290444
+          OPERATIONS_MAIN_SHA: b21ea49452ee9976dab30e0d1ad7e0cfc704785f
+          ACCOUNTING_SHA: 58655d89de6f9c57765fcb916486d6e27d66a89c
+          POS_SHA: 615f1161c654a43856f3def3a4ff5e0bd8db7ccc
+        run: |
+          set -euo pipefail
+          [[ "$INVENTORY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          request=".github/deploy-requests/inventory-active-bridge-departments-20261224.json"
+          test "$(git diff --name-only "$BEFORE_SHA" "$RUN_SHA")" = "$request"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" -- "$request" | grep -Fx "$request" >/dev/null
+          test "$(jq -er .target "$request")" = inventory-active-bridge-departments-production
+          test "$(jq -er .inventory_sha "$request")" = "$INVENTORY_SHA"
+          test "$(jq -er .inventory_reviewed_candidate "$request")" = "$INVENTORY_CANDIDATE"
+          test "$(jq -er .inventory_tree "$request")" = "$EXPECTED_INVENTORY_TREE"
+          test "$(jq -er .previous_inventory_sha "$request")" = "$OLD_INVENTORY_SHA"
+          test "$(jq -er .operations_live_sha "$request")" = "$OPERATIONS_LIVE_SHA"
+          test "$(jq -er .operations_main_sha "$request")" = "$OPERATIONS_MAIN_SHA"
+          test "$(jq -er .accounting_sha "$request")" = "$ACCOUNTING_SHA"
+          test "$(jq -er .pos_sha "$request")" = "$POS_SHA"
+          jq -e '.owner_approved_release == true and .preserve_existing_active_bridge == true and .preserve_existing_two_grants == true and .financial_data_changes_authorized == false and .create_grants == false and .classify_items == false and .provision_scoped_config_authorized == false and .enable_reference_only_publisher == false and .enable_auto_deductions == false' "$request" >/dev/null
+          for sha in "$INVENTORY_SHA" "$INVENTORY_CANDIDATE"; do
+            test "$(gh api "repos/moraledacaryl-dev/inventory-procurement/git/commits/$sha" --jq .tree.sha)" = "$EXPECTED_INVENTORY_TREE"
+          done
+          verify_runs() {
+            local repo="$1" sha="$2" event="$3"; shift 3
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            if [[ "$event" == push ]]; then test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$sha"; fi
+            local runs name
+            runs="$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=$event&per_page=100")"
+            for name in "$@"; do
+              jq -e --arg name "$name" --arg sha "$sha" --arg event "$event" '
+                [.workflow_runs[] | select(.name==$name and .head_sha==$sha and .event==$event and ($event!="push" or .head_branch=="main"))]
+                | sort_by((.run_started_at // .created_at),.id,(.run_attempt//1)) | last
+                | .status=="completed" and .conclusion=="success"
+              ' <<<"$runs" >/dev/null
+              echo "QUALITY GATE PASS: $repo $name $event"
+            done
+          }
+          verify_runs moraledacaryl-dev/inventory-procurement "$INVENTORY_CANDIDATE" pull_request 'CI' 'Browser Acceptance' 'Resilience Assurance' 'Deployment Validation' 'Native Deployment Validation' 'Visual Certification'
+          verify_runs moraledacaryl-dev/inventory-procurement "$INVENTORY_SHA" push 'CI' 'Browser Acceptance' 'Resilience Assurance' 'Deployment Validation' 'Native Deployment Validation' 'Visual Certification'
+          verify_runs moraledacaryl-dev/operations-command-center "$OPERATIONS_MAIN_SHA" push 'Verify' 'Security Audit'
+          verify_runs moraledacaryl-dev/accounting-program-online "$ACCOUNTING_SHA" push 'CI'
+          verify_runs moraledacaryl-dev/pos-cloud-online "$POS_SHA" push 'CI' 'Production-equivalent CI' 'Container parity CI' 'Role matrix recertification' 'Pass 16 isolated staging runtime' 'Pass 16 isolated synthetic restore' 'Pass 16 Accounting HTTP outage and replay' 'Pass 16 Inventory HTTP outage and replay'
+          echo "inventory_sha=$INVENTORY_SHA" >> "$GITHUB_OUTPUT"
+  deploy-inventory-only:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 55
+    steps:
+      - name: Preserve active bridge and existing grants through canonical native release
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        env:
+          INVENTORY_SHA: ${{ needs.certify.outputs.inventory_sha }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          envs: INVENTORY_SHA
+          command_timeout: 45m
+          script: |
+            set -euo pipefail
+            helper="$(mktemp /tmp/hiddenoasis-active-inventory-release.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'RELEASE'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            INVENTORY_SHA="$1"
+            [[ "$INVENTORY_SHA" =~ ^[0-9a-f]{40}$ && "$INVENTORY_SHA" == 0a7ddc591be4120d3cd6e65fe6cf2d52ef690725 ]]
+            OPS=/root/repos/operations-command-center
+            INV=/opt/inventory-procurement-online
+            OPS_MAIN=b21ea49452ee9976dab30e0d1ad7e0cfc704785f
+            # Existing protected shared lock + Ops/scoped locks. Do NOT hold the
+            # Inventory native lock here: canonical installer acquires it itself.
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            git -C "$INV" fetch --no-tags origin main
+            git -C "$OPS" fetch --no-tags origin main
+            test "$(git -C "$INV" rev-parse origin/main)" = "$INVENTORY_SHA"
+            test "$(git -C "$INV" rev-parse "$INVENTORY_SHA^{tree}")" = 0aeb91aeff2a7ecb1db927da378216655456d920
+            test "$(git -C "$OPS" rev-parse origin/main)" = "$OPS_MAIN"
+            work="$(mktemp -d /tmp/hiddenoasis-active-bridge-guard.XXXXXXXX)"
+            trap 'rm -rf "$work"' EXIT
+            for file in provision_scoped_integrations.py provision_stock_request_bridge.py activate_stock_request_connection.py; do
+              git -C "$OPS" show "$OPS_MAIN:scripts/$file" > "$work/$file"
+              chmod 0600 "$work/$file"
+              test "$(git -C "$OPS" hash-object "$work/$file")" = "$(git -C "$OPS" rev-parse "$OPS_MAIN:scripts/$file")"
+            done
+            git -C "$INV" show "$INVENTORY_SHA:deploy/release-native.sh" > "$work/inventory-release-native.sh"
+            chmod 0700 "$work/inventory-release-native.sh"
+            cat > "$work/active_guard.py" <<'PYGUARD'
+            #!/usr/bin/env python3
+            """Review template: readonly bridge checks around the canonical Inventory installer.
+            
+            Not an executable deployment authorization. Run only from reviewed protected Staff
+            workflow after exact main+tree certification. Never run on live from this review copy.
+            """
+            import hashlib
+            import hmac
+            import json
+            import os
+            from pathlib import Path
+            import re
+            import stat
+            import subprocess
+            import sys
+            import tempfile
+            
+            from provision_scoped_integrations import read_env, parse_env, ensure_private_dir, fsync_dir
+            from provision_stock_request_bridge import APPS, KEY_NAMES, TARGETS, URLS, _state
+            from activate_stock_request_connection import json_request, publisher_active
+            
+            REPOS = {
+                'inventory': '/opt/inventory-procurement-online',
+                'operations': '/root/repos/operations-command-center',
+                'accounting': '/opt/accounting-program-online',
+                'pos': '/opt/pos-cloud-online',
+            }
+            ENV_FILES = {
+                'operations': Path('/etc/hiddenoasis/operations.env'),
+                'inventory': Path('/etc/hiddenoasis/inventory-backend.env'),
+                'inventory_frontend': Path('/etc/hiddenoasis/inventory-frontend.env'),
+            }
+            BRIDGE_UNITS = {'operations': 'operations-backend.service', 'inventory': 'hiddenoasis-inventory-backend.service'}
+            FRONT_DESK_NAMES = {'Front Desk Lead', 'Pergie Mejares'}
+            APPROVED_OLD = 'e6ba0c4d642526af6433a0485811d0c95e5a958d'
+            TARGET_TREE = '0aeb91aeff2a7ecb1db927da378216655456d920'
+            OPS_LIVE = 'a703196f7d2e920f25e24a414f82ad0ef9290444'
+            OPS_MAIN = 'b21ea49452ee9976dab30e0d1ad7e0cfc704785f'
+            ACCOUNTING = '58655d89de6f9c57765fcb916486d6e27d66a89c'
+            POS = '615f1161c654a43856f3def3a4ff5e0bd8db7ccc'
+            PRIVATE_BACKUP = Path('/var/backups/hiddenoasis/stock-request-connection')
+            
+            
+            def need(condition):
+                if not condition:
+                    raise RuntimeError('Guard failed')
+            
+            
+            def read_command(args, timeout=20):
+                return subprocess.run(args, check=True, timeout=timeout, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'}).stdout.strip()
+            
+            
+            def git(app, *args):
+                return read_command(['git', '-C', REPOS[app], *args]).decode()
+            
+            
+            def database(sql):
+                # Fixed read-only query; no values/rows printed or passed in arguments except SQL.
+                # The protected wrapper does not change grants, classifications, stock or finance.
+                result = read_command(['sudo', '-u', 'postgres', 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+                                       '-d', 'hiddenoasis_inventory_live', '-Atqc',
+                                       'BEGIN READ ONLY; ' + sql + '; COMMIT;'])
+                return result.decode()
+            
+            
+            def grant_state():
+                data = json.loads(database('''SELECT json_build_object(
+                  'grants', COALESCE((SELECT json_agg(row_to_json(g) ORDER BY g.id) FROM operations_stock_request_grants g), '[]'::json),
+                  'locations', COALESCE((SELECT json_agg(json_build_object('id',l.id,'name',l.name) ORDER BY l.id) FROM locations l WHERE l.is_active), '[]'::json))'''))
+                rows, locations = data['grants'], data['locations']
+                need(len(rows) == 2 and len(locations) == 1 and locations[0]['name'] == 'Hidden Oasis')
+                need({r['display_name'] for r in rows} == FRONT_DESK_NAMES)
+                need(len({r['operations_user_id'] for r in rows}) == 2)
+                need(all(r['enabled'] is True and type(r['revision']) is int and r['revision'] == 1
+                         and r['department_name'] == 'Front Desk' and r['location_id'] == locations[0]['id'] for r in rows))
+                return data
+            
+            
+            def runtime_values(unit, keys):
+                pid = read_command(['systemctl', 'show', '--property', 'MainPID', '--value', unit]).decode()
+                need(re.fullmatch(r'[1-9][0-9]*', pid))
+                raw = Path(f'/proc/{pid}/environ').read_bytes()
+                vals = {}
+                for entry in raw.split(b'\0'):
+                    key, sep, value = entry.partition(b'=')
+                    if sep and key in {k.encode() for k in keys}:
+                        key = key.decode('utf-8', errors='strict')
+                        need(key not in vals)
+                        vals[key] = value.decode('utf-8', errors='strict')
+                return vals
+            
+            
+            def env_state():
+                snaps = {app: read_env(path, 0) for app, path in ENV_FILES.items()}
+                vals = {app: parse_env(snap[0]) for app, snap in snaps.items()}
+                need(_state({app: vals[app] for app in APPS}) is True)
+                need(not (vals['inventory'].get('OWNER_EMAIL') and vals['inventory'].get('OWNER_PASSWORD')))
+                for app, unit in BRIDGE_UNITS.items():
+                    actual = runtime_values(unit, TARGETS)
+                    expected = set(KEY_NAMES) | {URLS[app][0]}
+                    need({k for k in TARGETS if k in actual} == expected)
+                    need(all(hmac.compare_digest(actual[k].encode(), vals[app][k].encode()) for k in expected))
+                # POS's existing publisher is a separate live service. Its settings default
+                # to disabled and must remain disabled: inspect Boolean only, never log value.
+                for unit in ('pos-backend.service', 'pos-sync-worker.service'):
+                    source = runtime_values(unit, {'INVENTORY_INTEGRATION_ENABLED'})
+                    need(source.get('INVENTORY_INTEGRATION_ENABLED', 'false').strip().lower() in {'false','0','no','off'})
+                return snaps, vals
+            
+            
+            def compare_envs(before, after):
+                need(before.keys() == after.keys())
+                for app in before:
+                    old, ost = before[app]; new, nst = after[app]
+                    need(hmac.compare_digest(old, new))
+                    need((ost.st_dev, ost.st_ino, ost.st_mtime_ns, stat.S_IMODE(ost.st_mode), ost.st_uid, ost.st_gid) ==
+                         (nst.st_dev, nst.st_ino, nst.st_mtime_ns, stat.S_IMODE(nst.st_mode), nst.st_uid, nst.st_gid))
+            
+            
+            def backup_envs(snaps):
+                ensure_private_dir(PRIVATE_BACKUP, 0)
+                folder = Path(tempfile.mkdtemp(prefix='inventory-department-release-', dir=PRIVATE_BACKUP))
+                for app, (raw, _) in snaps.items():
+                    output = folder / (app + '.env')
+                    fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    with os.fdopen(fd, 'wb') as handle:
+                        handle.write(raw); handle.flush(); os.fsync(handle.fileno())
+                    backed, _ = read_env(output, 0)
+                    need(hmac.compare_digest(raw, backed))
+                fsync_dir(folder); fsync_dir(PRIVATE_BACKUP)
+                # Private backup path is intentionally not printed; directory retained.
+                return folder
+            
+            
+            def source_guard(target, live_inventory):
+                need(re.fullmatch('[0-9a-f]{40}', target))
+                pins = {'inventory': target, 'operations': OPS_MAIN, 'accounting': ACCOUNTING, 'pos': POS}
+                for app, sha in pins.items():
+                    need(git(app, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main').split() == [sha, 'refs/heads/main'])
+                need(git('inventory', 'rev-parse', target+'^{tree}') == TARGET_TREE)
+                need(git('inventory','rev-parse','HEAD') == live_inventory)
+                need(git('inventory','status','--porcelain','--untracked-files=no') == '')
+                need(git('pos','rev-parse','HEAD') == POS)
+                need(os.path.realpath('/opt/accounting-current') == '/opt/accounting-releases/'+ACCOUNTING)
+                need(os.path.realpath('/opt/operations-command-center/current') == '/opt/operations-command-center/releases/'+OPS_LIVE)
+                # Ops helper source is distinct from active hosted Operations application.
+                expected = {'scripts/provision_stock_request_bridge.py','scripts/activate_stock_request_connection.py',
+                            'backend/tests/test_stock_request_bridge_provision.py','backend/tests/test_stock_request_connection_adapter.py',
+                            'docs/STOCK_REQUEST_CONNECTION_ACTIVATION.md'}
+                need(set(git('operations','diff','--name-only',OPS_LIVE,OPS_MAIN).splitlines()) == expected)
+                need(publisher_active() is False)
+            
+            
+            def read_health(vals, grants):
+                # Loopback, verified trusted runtime keys, no redirect or proxy. Only read-only
+                # roster and catalog POST endpoints. Never submit, call grant endpoints, or log bodies.
+                ops = 'http://127.0.0.1:8200'; inv = 'http://127.0.0.1:8300'
+                live = json_request(ops, '/api/livez')
+                need(live.get('status') == 'ok' and live.get('release_sha') == OPS_LIVE)
+                opready = json_request(ops, '/api/readyz')
+                need(opready.get('release_sha') == OPS_LIVE and opready.get('ready') is True
+                     and all(opready['checks'][key]['ok'] is True for key in ('database','migrations','storage','security')))
+                invready = json_request(inv, '/api/v1/ready')
+                need(invready.get('status') == 'ready' and invready.get('database') == 'ok')
+                need(json_request('http://127.0.0.1:8000', '/healthz').get('ok') is True)
+                need(json_request('http://127.0.0.1:8100', '/readyz').get('sales_ready') is True)
+                need(json_request('http://127.0.0.1:8100', '/readyz/integrations').get('integrations_ready') is True)
+                roster = json_request(ops, '/api/integrations/stock-request-staff/roster',
+                    headers={'X-Integration-Api-Key': vals['inventory'][KEY_NAMES[0]]}, payload={})
+                need(isinstance(roster,list) and 1 <= len(roster) <= 500)
+                need(all(isinstance(row,dict) and type(row.get('operations_user_id')) is int and row['operations_user_id'] > 0
+                         and isinstance(row.get('display_name'),str) and isinstance(row.get('departments'),list) for row in roster))
+                by_id = {row['operations_user_id']:row for row in roster}; need(len(by_id) == len(roster))
+                for grant in grants['grants']:
+                    who = by_id.get(grant['operations_user_id'], {})
+                    need(who.get('display_name') == grant['display_name'] and 'Front Desk' in who.get('departments',[]))
+                    catalog = json_request(inv, '/api/v1/integrations/stock-requests/catalog',
+                        headers={'X-Integration-Token':vals['operations'][KEY_NAMES[1]]},
+                        payload={'operations_user_id':grant['operations_user_id'],'location_id':grant['location_id']})
+                    need(isinstance(catalog,dict) and set(catalog)=={'locations','location_id','items'})
+                    need(catalog['location_id']==grant['location_id'] and catalog['locations']==[
+                        {'id':grant['location_id'],'name':'Hidden Oasis','grant_revision':1}])
+                    need(isinstance(catalog['items'],list) and not catalog['items'])
+                    # Owner catalogue known empty. If real inventory has now been created,
+                    # stop and obtain revised exact guard, rather than suppressing real items.
+                # If another roster member exists, prove missing grant fails closed without creating a request.
+                others = [row for row in roster if row['operations_user_id'] not in {g['operations_user_id'] for g in grants['grants']}]
+                if others:
+                    result = json_request(inv, '/api/v1/integrations/stock-requests/catalog',
+                        headers={'X-Integration-Token':vals['operations'][KEY_NAMES[1]]},
+                        payload={'operations_user_id':others[0]['operations_user_id'],'location_id':None})
+                    need(result == {'locations':[],'location_id':None,'items':[]})
+            
+            
+            def main():
+                need(len(sys.argv)==3 and os.geteuid()==0)
+                target = sys.argv[1]; native = Path(sys.argv[2])
+                # Native script extracted by reviewed shell from the exact target source.
+                need(native.is_file() and not native.is_symlink())
+                target_blob = subprocess.run(['git','-C',REPOS['inventory'],'show',target+':deploy/release-native.sh'],
+                                             check=True, timeout=20, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+                need(hmac.compare_digest(hashlib.sha256(native.read_bytes()).digest(), hashlib.sha256(target_blob).digest()))
+                source_guard(target, APPROVED_OLD)
+                need(database('SELECT version_num FROM alembic_version') == '0041_operations_stock_requests')
+                before, vals = env_state(); grants = grant_state(); read_health(vals, grants)
+                backup_envs(before)
+                print('ACTIVE_BRIDGE_PRECHECK_AND_PRIVATE_CONFIG_BACKUP=true', flush=True)
+                # Canonical installer acquires Inventory lock, verified pg_dump before migration,
+                # stages/replaces exact native frontend, runs readiness/assets, and does not
+                # auto-downgrade on failure. Never run second deploy or rollback automatically.
+                subprocess.run(['bash',str(native),target],check=True,timeout=40*60)
+                source_guard(target,target)
+                need(database('SELECT version_num FROM alembic_version') == '0042_request_departments')
+                need(database('SELECT COUNT(*) FROM request_department_assignments') == '0')
+                after, current = env_state(); compare_envs(before,after)
+                need(grant_state()==grants); read_health(current,grants)
+                print('ACTIVE_BRIDGE_PRESERVED_AND_SCHEMA_0042_VERIFIED=true',flush=True)
+            
+            
+            if __name__ == '__main__':
+                try:
+                    main()
+                except BaseException:
+                    print('ACTIVE_BRIDGE_RELEASE_VERIFIED=false', file=sys.stderr, flush=True)
+                    sys.exit(1)
+            PYGUARD
+            chmod 0600 "$work/active_guard.py"
+            /usr/bin/python3 "$work/active_guard.py" "$INVENTORY_SHA" "$work/inventory-release-native.sh"
+            curl -fsS --max-time 15 https://operations.hiddenoasis.app/api/readyz >/dev/null
+            curl -fsS --max-time 15 https://inventory.hiddenoasis.app/api/v1/ready >/dev/null
+            curl -fsS --max-time 15 https://accounting.hiddenoasis.app/healthz >/dev/null
+            curl -fsS --max-time 15 https://pos.hiddenoasis.app/readyz >/dev/null
+            python3 "$INV/deploy/verify-frontend-assets.py" https://inventory.hiddenoasis.app/login
+            echo "INVENTORY_ACTIVE_BRIDGE_DEPARTMENT_RELEASE_VERIFIED=true"
+            RELEASE
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              bash "$helper" "$INVENTORY_SHA"
+            else
+              sudo -n bash "$helper" "$INVENTORY_SHA"
+            fi
