@@ -1,0 +1,5 @@
+{
+  "target": "pos-production",
+  "release_sha": "425a65d6230cf56468db86d348b8a6ab06ddc5f2",
+  "purpose": "Verified read-only daily sales dashboard"
+}
