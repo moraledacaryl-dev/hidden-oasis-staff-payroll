@@ -1,0 +1,279 @@
+name: Diagnose stopped Inventory active bridge precheck (read only)
+
+# Separate reviewed definition, followed by an independently authorized request.
+# Do not reuse a deployment request or job. No git fetch/checkout, installer,
+# backup, configuration edit, DB mutation, grant edit, or stock submission.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/inventory-active-bridge-diagnostic-20261224.json'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  certify-readonly:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - name: Confirm separate read-only request and exact current release refs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          request=.github/deploy-requests/inventory-active-bridge-diagnostic-20261224.json
+          git merge-base --is-ancestor 102e121bfc28c4901486f65370f360982c3759be "$BEFORE_SHA"
+          test "$(git diff --name-only "$BEFORE_SHA" "$RUN_SHA")" = "$request"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" -- "$request" | grep -Fx "$request" >/dev/null
+          jq -e '
+            .target == "inventory-active-bridge-precheck-readonly-diagnostic" and
+            .stopped_run == 51639051946 and .stopped_job == 159617021735 and
+            .staff_review_base == "102e121bfc28c4901486f65370f360982c3759be" and
+            .inventory_main_sha == "0a7ddc591be4120d3cd6e65fe6cf2d52ef690725" and
+            .inventory_live_sha == "e6ba0c4d642526af6433a0485811d0c95e5a958d" and
+            .inventory_tree == "0aeb91aeff2a7ecb1db927da378216655456d920" and
+            .operations_main_sha == "b21ea49452ee9976dab30e0d1ad7e0cfc704785f" and
+            .operations_live_sha == "a703196f7d2e920f25e24a414f82ad0ef9290444" and
+            .accounting_sha == "58655d89de6f9c57765fcb916486d6e27d66a89c" and
+            .pos_sha == "615f1161c654a43856f3def3a4ff5e0bd8db7ccc" and
+            .authorized_readonly_diagnostic == true and .deployment_authorized == false and
+            .backup_authorized == false and .config_changes_authorized == false and
+            .db_writes_authorized == false and .business_writes_authorized == false and
+            .financial_changes_authorized == false and .secrets_logging_authorized == false
+          ' "$request" >/dev/null
+          verify_ref() { test "$(gh api "repos/$1/commits/main" --jq .sha)" = "$2"; }
+          verify_ref moraledacaryl-dev/inventory-procurement 0a7ddc591be4120d3cd6e65fe6cf2d52ef690725
+          verify_ref moraledacaryl-dev/operations-command-center b21ea49452ee9976dab30e0d1ad7e0cfc704785f
+          verify_ref moraledacaryl-dev/accounting-program-online 58655d89de6f9c57765fcb916486d6e27d66a89c
+          verify_ref moraledacaryl-dev/pos-cloud-online 615f1161c654a43856f3def3a4ff5e0bd8db7ccc
+          test "$(gh api repos/moraledacaryl-dev/inventory-procurement/git/commits/0a7ddc591be4120d3cd6e65fe6cf2d52ef690725 --jq .tree.sha)" = 0aeb91aeff2a7ecb1db927da378216655456d920
+          echo 'EXACT_READONLY_AUTHORIZATION_CERTIFIED=true'
+  diagnose-readonly:
+    needs: certify-readonly
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - name: Read only — Booleans and fixed safe error categories
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 8m
+          script: |
+            set -euo pipefail
+            set +x
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            # No temp files or new locks; Python source and pinned helper Git
+            # blobs are read from memory. No write operation is performed.
+            runner=(/usr/bin/python3 -B -)
+            if [[ "$(id -u)" != 0 ]]; then runner=(sudo -n /usr/bin/python3 -B -); fi
+            "${runner[@]}" <<'READONLY_DIAGNOSTIC'
+            #!/usr/bin/env python3
+            """Read-only protected diagnosis of a stopped precheck. Never invokes release,
+            provision, backup, config mutation, DB write, or request submission. No values,
+            paths read, raw exception, DB rows, keys, or identity data printed.
+            """
+            from __future__ import annotations
+            import hashlib, hmac, importlib.util, json, os, re, stat, subprocess, sys, types
+            from pathlib import Path
+            
+            OPS_MAIN='b21ea49452ee9976dab30e0d1ad7e0cfc704785f'
+            OPS_LIVE='a703196f7d2e920f25e24a414f82ad0ef9290444'
+            INV_MAIN='0a7ddc591be4120d3cd6e65fe6cf2d52ef690725'
+            INV_LIVE='e6ba0c4d642526af6433a0485811d0c95e5a958d'
+            TREE='0aeb91aeff2a7ecb1db927da378216655456d920'
+            POS='615f1161c654a43856f3def3a4ff5e0bd8db7ccc'
+            ACCOUNTING='58655d89de6f9c57765fcb916486d6e27d66a89c'
+            REPOS={'inventory':'/opt/inventory-procurement-online','operations':'/root/repos/operations-command-center','accounting':'/opt/accounting-program-online','pos':'/opt/pos-cloud-online'}
+            PATHS={'operations':Path('/etc/hiddenoasis/operations.env'),'inventory':Path('/etc/hiddenoasis/inventory-backend.env'),'inventory_frontend':Path('/etc/hiddenoasis/inventory-frontend.env')}
+            BACKUP=Path('/var/backups/hiddenoasis/stock-request-connection')
+            NAMES={'Front Desk Lead','Pergie Mejares'}
+            TARGETS={'INVENTORY_STOCK_REQUEST_ROSTER_KEY','OPERATIONS_STOCK_REQUEST_COMMAND_KEY','INVENTORY_STOCK_REQUEST_URL','OPERATIONS_STOCK_REQUEST_URL'}
+            KEYS=('INVENTORY_STOCK_REQUEST_ROSTER_KEY','OPERATIONS_STOCK_REQUEST_COMMAND_KEY')
+            URLS={'operations':('INVENTORY_STOCK_REQUEST_URL','http://127.0.0.1:8300'),'inventory':('OPERATIONS_STOCK_REQUEST_URL','http://127.0.0.1:8200')}
+            
+            
+            def command(args, timeout=20):
+                return subprocess.run(args,check=True,timeout=timeout,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env={**os.environ,'GIT_TERMINAL_PROMPT':'0','GIT_OPTIONAL_LOCKS':'0'}).stdout
+            
+            def git(app,*args):return command(['git','-C',REPOS[app],*args]).decode().strip()
+            
+            def classify(exc):
+                # A fixed safe vocabulary; never print class names supplied by dependencies.
+                if isinstance(exc,PermissionError):return 'permission'
+                if isinstance(exc,FileNotFoundError):return 'not_found'
+                if isinstance(exc,subprocess.TimeoutExpired) or isinstance(exc,TimeoutError):return 'timeout'
+                if isinstance(exc,subprocess.CalledProcessError):return 'command_failed'
+                if isinstance(exc,(ValueError,UnicodeError)):return 'invalid_value'
+                if isinstance(exc,OSError):return 'os_error'
+                return 'rejected'
+            
+            class Reporter:
+                def __init__(self):self.stats={}
+                def check(self,label,fn):
+                    try:
+                        result=bool(fn());self.stats[label]=result
+                        print(f'{label}={str(result).lower()}',flush=True)
+                        return result
+                    except BaseException as exc:
+                        self.stats[label]=False
+                        print(f'{label}=false class={classify(exc)}',flush=True)
+                        return False
+                def load(self,label,fn):
+                    try:
+                        value=fn();self.stats[label]=True;print(f'{label}=true',flush=True);return value
+                    except BaseException as exc:
+                        self.stats[label]=False;print(f'{label}=false class={classify(exc)}',flush=True);return None
+                def skip(self,label):
+                    self.stats[label]=False;print(f'{label}=false class=dependency_unavailable',flush=True)
+            
+            
+            def load_pinned_helpers():
+                # Pinned source objects only. No git fetch, checkout, disk files, CLI entrypoints.
+                for name in ('provision_scoped_integrations','provision_stock_request_bridge','activate_stock_request_connection'):
+                    path=f'scripts/{name}.py'
+                    raw=command(['git','-C',REPOS['operations'],'show',f'{OPS_MAIN}:{path}'])
+                    expected=git('operations','rev-parse',f'{OPS_MAIN}:{path}')
+                    actual=hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+                    if actual!=expected:raise ValueError('Pinned object mismatch')
+                    module=types.ModuleType(name);module.__file__=f'<pinned-{name}>';sys.modules[name]=module
+                    exec(compile(raw,module.__file__,'exec'),module.__dict__)
+                scoped=sys.modules['provision_scoped_integrations'];bridge=sys.modules['provision_stock_request_bridge'];adapter=sys.modules['activate_stock_request_connection']
+                return scoped,bridge,adapter
+            
+            
+            def read_frontend_for_parse(path):
+                # The old guard's strict read_env predicate may reject an otherwise readable
+                # frontend file. Diagnose parse only using no-follow, regular file, bounded
+                # read. No change to owner/mode; no fallback for private backend files.
+                fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+                with os.fdopen(fd,'rb') as handle:
+                    st=os.fstat(handle.fileno())
+                    if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_mode&0o022:raise ValueError('Unsafe file')
+                    raw=handle.read(2*1024*1024+1)
+                    if len(raw)>2*1024*1024:raise ValueError('Oversize file')
+                    return raw
+            
+            
+            def runtime_values(unit,keys):
+                pid=command(['systemctl','show','--property','MainPID','--value',unit]).decode().strip()
+                if not re.fullmatch('[1-9][0-9]*',pid):raise ValueError('No runtime')
+                data=Path(f'/proc/{pid}/environ').read_bytes();out={}
+                wanted={k.encode() for k in keys}
+                for entry in data.split(b'\0'):
+                    k,sep,v=entry.partition(b'=')
+                    if sep and k in wanted:
+                        key=k.decode();
+                        if key in out:raise ValueError('Duplicate runtime key')
+                        out[key]=v.decode()
+                return out
+            
+            
+            def database(sql):
+                return command(['sudo','-u','postgres','psql','-X','-q','-v','ON_ERROR_STOP=1','-d','hiddenoasis_inventory_live','-Atqc','BEGIN READ ONLY; '+sql+'; COMMIT;']).decode().strip()
+            
+            
+            def diagnose(r):
+                for app,pin in {'inventory':INV_MAIN,'operations':OPS_MAIN,'accounting':ACCOUNTING,'pos':POS}.items():
+                    r.check('SOURCE_'+app.upper()+'_MAIN',lambda app=app,pin=pin:git(app,'ls-remote','--exit-code','origin','refs/heads/main').split()==[pin,'refs/heads/main'])
+                r.check('SOURCE_INVENTORY_TARGET_TREE',lambda:git('inventory','rev-parse',INV_MAIN+'^{tree}')==TREE)
+                r.check('SOURCE_INVENTORY_ACTIVE_HEAD',lambda:git('inventory','rev-parse','HEAD')==INV_LIVE)
+                r.check('SOURCE_INVENTORY_TRACKED_CLEAN',lambda:git('inventory','status','--porcelain','--untracked-files=no')=='')
+                r.check('SOURCE_POS_ACTIVE_HEAD',lambda:git('pos','rev-parse','HEAD')==POS)
+                r.check('SOURCE_ACCOUNTING_ACTIVE',lambda:os.path.realpath('/opt/accounting-current')=='/opt/accounting-releases/'+ACCOUNTING)
+                r.check('SOURCE_OPERATIONS_ACTIVE',lambda:os.path.realpath('/opt/operations-command-center/current')=='/opt/operations-command-center/releases/'+OPS_LIVE)
+                expected={'scripts/provision_stock_request_bridge.py','scripts/activate_stock_request_connection.py','backend/tests/test_stock_request_bridge_provision.py','backend/tests/test_stock_request_connection_adapter.py','docs/STOCK_REQUEST_CONNECTION_ACTIVATION.md'}
+                r.check('SOURCE_OPERATIONS_HELPER_ONLY_DIFF',lambda:set(git('operations','diff','--name-only',OPS_LIVE,OPS_MAIN).splitlines())==expected)
+                r.check('SOURCE_NATIVE_INSTALLER_OBJECT_PRESENT',lambda:bool(command(['git','-C',REPOS['inventory'],'show',INV_MAIN+':deploy/release-native.sh'])))
+                r.check('SCHEMA_PRERELEASE_0041',lambda:database('SELECT version_num FROM alembic_version')=='0041_operations_stock_requests')
+                helpers=r.load('EXACT_HELPER_OBJECTS',load_pinned_helpers)
+                if helpers is None:return
+                scoped,bridge,adapter=helpers
+                r.check('PUBLISHER_INACTIVE',lambda:adapter.publisher_active() is False)
+                r.check('PRIVATE_BACKUP_PARENT_ELIGIBLE',lambda:(scoped.secure_dir(BACKUP.parent,0),True)[1])
+                r.check('PRIVATE_BACKUP_PATH_EXISTING_ELIGIBLE',lambda:(scoped.secure_dir(BACKUP,0,private=True),True)[1] if BACKUP.exists() else not BACKUP.is_symlink())
+                vals={}
+                for app,path in PATHS.items():
+                    prefix='ENV_'+app.upper()
+                    r.check(prefix+'_ROOT_OWNER',lambda path=path: path.lstat().st_uid==0)
+                    r.check(prefix+'_REGULAR_NOSYMLINK_SINGLELINK',lambda path=path:stat.S_ISREG(path.lstat().st_mode) and path.lstat().st_nlink==1)
+                    r.check(prefix+'_MODE_CANONICAL_0600_OR_0640',lambda path=path:stat.S_IMODE(path.lstat().st_mode) in (0o600,0o640))
+                    r.check(prefix+'_PARENT_SECURE',lambda path=path:(scoped.secure_dir(path.parent,0),True)[1])
+                    snap=r.load(prefix+'_STRICT_READ',lambda path=path:scoped.read_env(path,0))
+                    if snap is not None:
+                        parsed=r.load(prefix+'_STRICT_PARSE',lambda snap=snap:scoped.parse_env(snap[0]))
+                        if parsed is not None: vals[app]=parsed
+                    elif app=='inventory_frontend':
+                        # Independent diagnostic only; not permission relaxation for deployment.
+                        r.load(prefix+'_READONLY_PARSE_FALLBACK',lambda path=path:scoped.parse_env(read_frontend_for_parse(path)))
+                if all(a in vals for a in ('operations','inventory')):
+                    r.check('BRIDGE_PAIR_AND_LOOPBACK_CONFIG_VALID',lambda:bridge._state({a:vals[a] for a in ('operations','inventory')}) is True)
+                    for app in ('operations','inventory'):
+                        expect=set(KEYS)|{URLS[app][0]};unit={'operations':'operations-backend.service','inventory':'hiddenoasis-inventory-backend.service'}[app]
+                        present=r.load('RUNTIME_'+app.upper()+'_READ',lambda unit=unit:runtime_values(unit,TARGETS))
+                        r.check('RUNTIME_'+app.upper()+'_EXPECTED_NAMES',lambda:present is not None and set(present)==expect)
+                        r.check('RUNTIME_'+app.upper()+'_VALUES_MATCH',lambda:present is not None and expect<=set(present) and all(k in vals[app] and hmac.compare_digest(present[k].encode(),vals[app][k].encode()) for k in expect))
+                    r.check('OWNER_BOOTSTRAP_NOT_CONFIGURED',lambda:not(vals['inventory'].get('OWNER_EMAIL') and vals['inventory'].get('OWNER_PASSWORD')))
+                else:r.skip('BRIDGE_PAIR_AND_LOOPBACK_CONFIG_VALID')
+                for label,unit in [('POS_BACKEND','pos-backend.service'),('POS_WORKER','pos-sync-worker.service')]:
+                    values=r.load('RUNTIME_'+label+'_READ',lambda unit=unit:runtime_values(unit,{'INVENTORY_INTEGRATION_ENABLED'}))
+                    r.check('RUNTIME_'+label+'_AUTO_DEDUCTIONS_DISABLED',lambda:values is not None and values.get('INVENTORY_INTEGRATION_ENABLED','false').strip().lower() in {'false','0','no','off'})
+                grants=r.load('GRANT_STATE_READONLY',lambda:json.loads(database("SELECT json_build_object('grants',COALESCE((SELECT json_agg(row_to_json(g) ORDER BY g.id) FROM operations_stock_request_grants g),'[]'::json),'locations',COALESCE((SELECT json_agg(json_build_object('id',l.id,'name',l.name) ORDER BY l.id) FROM locations l WHERE l.is_active),'[]'::json))")))
+                if grants is not None:
+                    rows,locations=grants['grants'],grants['locations']
+                    r.check('GRANTS_EXACT_TWO',lambda:len(rows)==2)
+                    r.check('GRANTS_SOLE_ACTIVE_STORE',lambda:len(locations)==1 and locations[0]['name']=='Hidden Oasis')
+                    r.check('GRANTS_IDENTITY_MATCH',lambda:{row['display_name'] for row in rows}==NAMES and len({row['operations_user_id'] for row in rows})==2)
+                    r.check('GRANTS_BOTH_ENABLED_FRONT_DESK_REV1_STORE',lambda:len(locations)==1 and len(rows)==2 and all(row['enabled'] is True and type(row['revision']) is int and row['revision']==1 and row['department_name']=='Front Desk' and row['location_id']==locations[0]['id'] for row in rows))
+                else:r.skip('GRANTS_EXACT_TWO')
+                q=adapter.json_request
+                for label,origin,path,predicate in [
+                    ('OPS_LIVE','http://127.0.0.1:8200','/api/livez',lambda d:d.get('status')=='ok' and d.get('release_sha')==OPS_LIVE),
+                    ('OPS_READY','http://127.0.0.1:8200','/api/readyz',lambda d:d.get('release_sha')==OPS_LIVE and d.get('ready') is True and all(d['checks'][k]['ok'] is True for k in ('database','migrations','storage','security'))),
+                    ('INVENTORY_READY','http://127.0.0.1:8300','/api/v1/ready',lambda d:d.get('status')=='ready' and d.get('database')=='ok'),
+                    ('ACCOUNTING_READY','http://127.0.0.1:8000','/healthz',lambda d:d.get('ok') is True),
+                    ('POS_READY','http://127.0.0.1:8100','/readyz',lambda d:d.get('sales_ready') is True),
+                    ('POS_INTEGRATIONS_READY','http://127.0.0.1:8100','/readyz/integrations',lambda d:d.get('integrations_ready') is True)]:
+                    r.check('HEALTH_'+label,lambda origin=origin,path=path,predicate=predicate:predicate(q(origin,path)))
+                if not r.stats.get('BRIDGE_PAIR_AND_LOOPBACK_CONFIG_VALID') or not all(r.stats.get(k) for k in ('GRANTS_EXACT_TWO','GRANTS_SOLE_ACTIVE_STORE','GRANTS_IDENTITY_MATCH','GRANTS_BOTH_ENABLED_FRONT_DESK_REV1_STORE')):
+                    r.skip('BRIDGE_READONLY_ROSTER_AND_CATALOG');return
+                roster=r.load('BRIDGE_READONLY_ROSTER_HTTP',lambda:q(URLS['inventory'][1],'/api/integrations/stock-request-staff/roster',headers={'X-Integration-Api-Key':vals['inventory'][KEYS[0]]},payload={}))
+                if roster is None:return
+                good=r.check('BRIDGE_READONLY_ROSTER_SHAPE',lambda:isinstance(roster,list) and 1<=len(roster)<=500 and all(isinstance(x,dict) and type(x.get('operations_user_id')) is int and isinstance(x.get('display_name'),str) and isinstance(x.get('departments'),list) for x in roster) and len({x['operations_user_id'] for x in roster})==len(roster))
+                if not good:return
+                by_id={x['operations_user_id']:x for x in roster}
+                r.check('BRIDGE_GRANTEE_ELIGIBILITY',lambda:all(by_id.get(row['operations_user_id'],{}).get('display_name')==row['display_name'] and 'Front Desk' in by_id.get(row['operations_user_id'],{}).get('departments',[]) for row in rows))
+                # Aggregate checks only; no individual identity, record, or response printed.
+                def catalogs():
+                    results=[q(URLS['operations'][1],'/api/v1/integrations/stock-requests/catalog',headers={'X-Integration-Token':vals['operations'][KEYS[1]]},payload={'operations_user_id':row['operations_user_id'],'location_id':row['location_id']}) for row in rows]
+                    return results
+                if not r.stats.get('BRIDGE_GRANTEE_ELIGIBILITY'):r.skip('BRIDGE_READONLY_GRANTED_CATALOG_HTTP');return
+                results=r.load('BRIDGE_READONLY_GRANTED_CATALOG_HTTP',catalogs)
+                if results is not None:
+                    r.check('BRIDGE_CATALOG_LOCATION_REVISION_MATCH',lambda:all(isinstance(cat,dict) and set(cat)=={'locations','location_id','items'} and cat['location_id']==row['location_id'] and cat['locations']==[{'id':row['location_id'],'name':'Hidden Oasis','grant_revision':1}] for cat,row in zip(results,rows)))
+                    r.check('BRIDGE_CATALOG_EMPTY_KNOWN_BASELINE',lambda:all(isinstance(cat['items'],list) and not cat['items'] for cat in results))
+                others=[x for x in roster if x['operations_user_id'] not in {g['operations_user_id'] for g in rows}]
+                if others:
+                    r.check('BRIDGE_OTHER_ACCOUNT_NO_ACCESS',lambda:q(URLS['operations'][1],'/api/v1/integrations/stock-requests/catalog',headers={'X-Integration-Token':vals['operations'][KEYS[1]]},payload={'operations_user_id':others[0]['operations_user_id'],'location_id':None})=={'locations':[],'location_id':None,'items':[]})
+            
+            
+            if __name__=='__main__':
+                r=Reporter()
+                try:
+                    if os.geteuid()!=0:raise PermissionError('root guard')
+                    diagnose(r)
+                    print('READONLY_DIAGNOSTIC_COMPLETED=true',flush=True)
+                    print('ORIGINAL_PRECHECK_ALL_BOOLEAN_CHECKS_PASS='+str(all(r.stats.values())).lower(),flush=True)
+                except BaseException as exc:
+                    print('READONLY_DIAGNOSTIC_COMPLETED=false class='+classify(exc),flush=True)
+                    sys.exit(1)
+            READONLY_DIAGNOSTIC
