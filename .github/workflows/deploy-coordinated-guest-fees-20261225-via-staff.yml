@@ -84,11 +84,18 @@ jobs:
           verify_runs moraledacaryl-dev/inventory-procurement "$INVENTORY_SHA" push 'CI' 'Browser Acceptance' 'Resilience Assurance' 'Deployment Validation' 'Native Deployment Validation' 'Visual Certification'
           verify_runs moraledacaryl-dev/operations-command-center "$OPERATIONS_MAIN_SHA" push 'Verify' 'Security Audit'
           verify_runs moraledacaryl-dev/pos-cloud-online "$POS_SHA" push 'CI' 'Production-equivalent CI' 'Container parity CI' 'Role matrix recertification' 'Pass 16 isolated staging runtime' 'Pass 16 isolated synthetic restore' 'Pass 16 Accounting HTTP outage and replay' 'Pass 16 Inventory HTTP outage and replay'
+          # Recovery is a separately certified one-file prior-runtime tree, never the new feature runtime.
+          test "$(jq -er .pos_rollback_compatibility_sha "$request")" = 109433b81e4d3ecf04d3701a50d620a7b4fe8441
+          test "$(jq -er .pos_rollback_compatibility_tree "$request")" = d1628ff7383bd00bd75286574cd7168d1552a46f
+          test "$(jq -er .pos_rollback_postgres_certification_run "$request")" = 51672186962
+          test "$(gh api repos/moraledacaryl-dev/pos-cloud-online/git/commits/109433b81e4d3ecf04d3701a50d620a7b4fe8441 --jq .tree.sha)" = d1628ff7383bd00bd75286574cd7168d1552a46f
+          gh api repos/moraledacaryl-dev/pos-cloud-online/actions/runs/51672186962 | jq -e '.name=="Old POS additive migration compatibility" and .head_sha=="9a9e9a090d72e0859b6962f26697496306ba9e63" and .event=="push" and .head_branch=="review/pos-old-runtime-schema0016-pg-cert-20261225" and .status=="completed" and .conclusion=="success"' >/dev/null
+
   deploy-sequential:
     needs: certify
     runs-on: ubuntu-24.04
     environment: production
-    timeout-minutes: 160
+    timeout-minutes: 190
     steps:
       - name: Require protected production connection
         shell: bash
@@ -109,7 +116,7 @@ jobs:
           key: ${{ secrets.SERVER_SSH_KEY }}
           port: ${{ secrets.SERVER_PORT || '22' }}
           envs: POS_SHA
-          command_timeout: 150m
+          command_timeout: 180m
           script: |
             set -euo pipefail
             helper="$(mktemp /tmp/hiddenoasis-coordinated-guest-fees.XXXXXXXX)"
@@ -212,6 +219,62 @@ jobs:
               test "$(git -C "$APP_DIR" hash-object "$workdir/$(basename "$path")")" = "$(git -C "$APP_DIR" rev-parse "$POS_SHA:$path")"
             done
             chmod 0700 "$workdir"/*
+            COMPAT=109433b81e4d3ecf04d3701a50d620a7b4fe8441
+            OLD=615f1161c654a43856f3def3a4ff5e0bd8db7ccc
+            MIGRATION=backend/alembic/versions/0016_breakfast_reservation.py
+            git -C "$APP_DIR" fetch --no-tags origin refs/heads/review/pos-old-runtime-schema0016-recovery-20261225
+            test "$(git -C "$APP_DIR" rev-parse FETCH_HEAD)" = "$COMPAT"
+            test "$(git -C "$APP_DIR" rev-parse "$COMPAT^{tree}")" = d1628ff7383bd00bd75286574cd7168d1552a46f
+            test "$(git -C "$APP_DIR" rev-parse "$COMPAT^1")" = "$OLD"
+            test "$(git -C "$APP_DIR" diff --name-status "$OLD" "$COMPAT")" = "$(printf 'A\t%s' "$MIGRATION")"
+            test "$(git -C "$APP_DIR" rev-parse "$COMPAT:$MIGRATION")" = "$(git -C "$APP_DIR" rev-parse "$POS_SHA:$MIGRATION")"
+            evidence="/var/lib/hiddenoasis-pos/deploy-evidence/$POS_SHA.txt"
+            if [[ "${2:-deploy}" == recover ]]; then
+              # This entry is invoked only after the Python read-only failed-release guards.
+              # Recheck exact old source, failed rollback evidence, backup, schema, and absence of key.
+              test -f "$evidence" && test ! -L "$evidence"
+              grep -Fx 'result=failed' "$evidence" >/dev/null
+              grep -Fx "requested_commit=$POS_SHA" "$evidence" >/dev/null
+              grep -Fx "restored_code_commit=$OLD" "$evidence" >/dev/null
+              grep -Fx 'restored_service_ready=false' "$evidence" >/dev/null
+              test "$(systemctl show pos-backup.service --property=Result --value)" = success
+              test ! -e /etc/hiddenoasis/pos-breakfast.env && test ! -L /etc/hiddenoasis/pos-breakfast.env
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0016_breakfast_reservation
+              # Native rollback may have failed to build prior assets. Rebuild explicitly from
+              # exact prior runtime plus reviewed migration, before attempting a service restart.
+              # No database restore/downgrade, new feature code or config/unit installation.
+              systemctl stop pos-frontend pos-sync-worker pos-backend
+              (umask 022; git -C "$APP_DIR" switch --detach "$COMPAT")
+              test "$(git -C "$APP_DIR" rev-parse HEAD)" = "$COMPAT"
+              test -z "$(git -C "$APP_DIR" status --porcelain)"
+              (umask 022; cd "$APP_DIR/backend"; .venv/bin/python -m pip install -r requirements.lock)
+              (umask 022; cd "$APP_DIR/frontend"; npm ci; npm run build)
+              install -d -o hiddenoasis -g hiddenoasis -m 0750 "$APP_DIR/frontend/.next/cache"
+              sed -n '/^# BEGIN APP_ARTIFACT_PERMISSION_HELPERS/,/^# END APP_ARTIFACT_PERMISSION_HELPERS/p' "$workdir/deploy-release.sh" > "$workdir/runtime-permissions.sh"
+              test -s "$workdir/runtime-permissions.sh"
+              source "$workdir/runtime-permissions.sh"
+              verify_runtime_readability
+              sudo -n -u hiddenoasis test -r "$APP_DIR/$MIGRATION"
+              for unit in pos-backend.service pos-sync-worker.service pos-frontend.service; do
+                cmp -s "$APP_DIR/deploy/systemd/$unit" "/etc/systemd/system/$unit"
+              done
+              systemctl reset-failed pos-backend pos-sync-worker pos-frontend
+              systemctl restart pos-backend
+              wait_http() {
+                local url="$1" i
+                for ((i=0;i<60;i++)); do curl -fsS --max-time 3 "$url" >/dev/null 2>&1 && return 0; sleep 1; done
+                return 1
+              }
+              wait_http http://127.0.0.1:8100/healthz
+              systemctl restart pos-sync-worker pos-frontend
+              wait_http http://127.0.0.1:3100/login
+              for unit in pos-backend pos-sync-worker pos-frontend; do test "$(systemctl is-active "$unit")" = active; done
+              EXPECTED_COMMIT="$COMPAT" PUBLIC_BASE=https://pos.hiddenoasis.app ALLOW_ACCOUNTING_UNAVAILABLE=false CERTIFICATION_PHASE=postdeploy bash "$workdir/production-certify.sh"
+              echo 'POS_COMPATIBILITY_RUNTIME_RESTORED=true'
+              exit 0
+            fi
+            test "${2:-deploy}" = deploy
+            test ! -e "$evidence" && test ! -L "$evidence"
             EXPECTED_COMMIT="$POS_SHA" \
               TARGET_ENVIRONMENT=production \
               PUBLIC_BASE=https://pos.hiddenoasis.app \
@@ -570,7 +633,27 @@ jobs:
                 read_health(current,grants);need(pos_transport_state()==transport);need(pos_consumption_guard())
                 print('ACCOUNTING_CODE_PHASE_VERIFIED=true',flush=True)
                 # Only after exact Accounting live and all guards pass, protected POS native backup/migration build.
-                subprocess.run(['bash',str(pos),NEW_POS],check=True,timeout=70*60)
+                try:
+                    subprocess.run(['bash',str(pos),NEW_POS],check=True,timeout=70*60)
+                except subprocess.CalledProcessError:
+                    # Only prior runtime at exact additive schema and zero new evidence may recover.
+                    # Pre-migration failures are not retried. A recovery remains a failed release.
+                    source_guard(ACCOUNTING,OLD_POS)
+                    dedicated_unit_guard(ACCOUNTING,OLD_POS)
+                    if pos_database('SELECT version_num FROM alembic_version') != '0016_breakfast_reservation':
+                        raise
+                    accounting_entitlement_guard();pos_entitlement_guard(True)
+                    need(grant_state()==grants);need(pos_consumption_guard())
+                    need(all(not p.exists() and not p.is_symlink() for p in (Path('/etc/hiddenoasis/accounting-breakfast.env'),Path('/etc/hiddenoasis/pos-breakfast.env'))))
+                    compare_envs(before,{app:read_env(path,0) for app,path in ENV_FILES.items()})
+                    subprocess.run(['bash',str(pos),NEW_POS,'recover'],check=True,timeout=25*60)
+                    compat='109433b81e4d3ecf04d3701a50d620a7b4fe8441'
+                    source_guard(ACCOUNTING,compat);dedicated_unit_guard(ACCOUNTING,compat)
+                    accounting_entitlement_guard();pos_entitlement_guard(True)
+                    recovered,current=env_state();compare_envs(before,recovered);need(grant_state()==grants)
+                    read_health(current,grants);need(pos_transport_state()==transport);need(pos_consumption_guard())
+                    print('POS_COMPATIBILITY_RECOVERY_VERIFIED=true',flush=True)
+                    raise
                 source_guard(ACCOUNTING,NEW_POS)
                 dedicated_unit_guard(ACCOUNTING,NEW_POS)
                 accounting_entitlement_guard();pos_entitlement_guard(True)
