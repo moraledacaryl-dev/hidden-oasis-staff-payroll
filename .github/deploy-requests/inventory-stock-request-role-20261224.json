@@ -1,0 +1,9 @@
+{
+  "target": "inventory-stock-request-role-production",
+  "accounting_sha": "58655d89de6f9c57765fcb916486d6e27d66a89c",
+  "inventory_sha": "a838527e13de5e303a58a1238065276c76954a4f",
+  "operations_sha": "59435c3d2a06eba35b70e861f08a41cd168a957b",
+  "financial_data_changes_authorized": false,
+  "provision_scoped_config_authorized": false,
+  "enable_reference_only_publisher": false
+}
