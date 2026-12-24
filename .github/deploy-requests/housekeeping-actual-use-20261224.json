@@ -1,0 +1,9 @@
+{
+  "target": "housekeeping-actual-use-production",
+  "accounting_sha": "a117740c207a16957168477ace41bac3981cae5b",
+  "inventory_sha": "d3ffa79b2e6865655e44f7fe475461030b003c14",
+  "operations_sha": "59435c3d2a06eba35b70e861f08a41cd168a957b",
+  "financial_data_changes_authorized": false,
+  "provision_scoped_config_authorized": false,
+  "enable_reference_only_publisher": false
+}
