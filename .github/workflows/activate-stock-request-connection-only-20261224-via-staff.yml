@@ -1,0 +1,123 @@
+name: Verified stock request connection-only activation via Staff
+
+# This is not an application deployment. The separately approved request
+# pins the exact helper source, live application release and all dependencies.
+on:
+  push:
+    branches: [main]
+    paths: ['.github/deploy-requests/stock-request-connection-20261224.json']
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - name: Verify exact request and all current main quality gates
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+          OPS_LIVE_SHA: a703196f7d2e920f25e24a414f82ad0ef9290444
+          PROVISION_SOURCE_SHA: b21ea49452ee9976dab30e0d1ad7e0cfc704785f
+          INVENTORY_SHA: e6ba0c4d642526af6433a0485811d0c95e5a958d
+          ACCOUNTING_SHA: 58655d89de6f9c57765fcb916486d6e27d66a89c
+          POS_SHA: 615f1161c654a43856f3def3a4ff5e0bd8db7ccc
+        run: |
+          set -euo pipefail
+          request=".github/deploy-requests/stock-request-connection-20261224.json"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" -- "$request" | grep -Fx "$request" >/dev/null
+          test "$(jq -er .target "$request")" = stock-request-connection-only-production
+          test "$(jq -er .operations_live_sha "$request")" = "$OPS_LIVE_SHA"
+          test "$(jq -er .provision_source_sha "$request")" = "$PROVISION_SOURCE_SHA"
+          test "$(jq -er .inventory_sha "$request")" = "$INVENTORY_SHA"
+          test "$(jq -er .accounting_sha "$request")" = "$ACCOUNTING_SHA"
+          test "$(jq -er .pos_sha "$request")" = "$POS_SHA"
+          jq -e '.owner_approved_connection_only == true and .create_grants == false and .financial_data_changes_authorized == false and .enable_reference_only_publisher == false and .enable_auto_deductions == false' "$request" >/dev/null
+          verify() {
+            local repo="$1" sha="$2"; shift 2
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$sha"
+            local runs name
+            runs="$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=push&per_page=100")"
+            for name in "$@"; do
+              jq -e --arg name "$name" --arg sha "$sha" '
+                [.workflow_runs[] | select(.name==$name and .head_sha==$sha and .head_branch=="main" and .event=="push")]
+                | sort_by((.run_started_at // .created_at),.id,(.run_attempt//1)) | last
+                | .status=="completed" and .conclusion=="success"
+              ' <<<"$runs" >/dev/null
+              echo "QUALITY GATE PASS: $repo $name"
+            done
+          }
+          verify moraledacaryl-dev/operations-command-center "$PROVISION_SOURCE_SHA" 'Verify' 'Security Audit'
+          verify moraledacaryl-dev/inventory-procurement "$INVENTORY_SHA" 'CI' 'Browser Acceptance' 'Resilience Assurance' 'Deployment Validation' 'Native Deployment Validation' 'Visual Certification'
+          verify moraledacaryl-dev/accounting-program-online "$ACCOUNTING_SHA" 'CI'
+          verify moraledacaryl-dev/pos-cloud-online "$POS_SHA" 'CI' 'Production-equivalent CI' 'Container parity CI' 'Role matrix recertification' 'Pass 16 isolated staging runtime' 'Pass 16 isolated synthetic restore' 'Pass 16 Accounting HTTP outage and replay' 'Pass 16 Inventory HTTP outage and replay'
+  connection-only:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 20
+    steps:
+      - name: Apply only the approved connection; private backup and rollback
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        env:
+          OPS_LIVE_SHA: a703196f7d2e920f25e24a414f82ad0ef9290444
+          PROVISION_SOURCE_SHA: b21ea49452ee9976dab30e0d1ad7e0cfc704785f
+          INVENTORY_SHA: e6ba0c4d642526af6433a0485811d0c95e5a958d
+          ACCOUNTING_SHA: 58655d89de6f9c57765fcb916486d6e27d66a89c
+          POS_SHA: 615f1161c654a43856f3def3a4ff5e0bd8db7ccc
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          envs: OPS_LIVE_SHA,PROVISION_SOURCE_SHA,INVENTORY_SHA,ACCOUNTING_SHA,POS_SHA
+          command_timeout: 15m
+          script: |
+            set -euo pipefail
+            helper="$(mktemp /tmp/hiddenoasis-stock-request-connection.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'CONNECTION'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            OPS_LIVE_SHA="$1"; PROVISION_SOURCE_SHA="$2"; INVENTORY_SHA="$3"; ACCOUNTING_SHA="$4"; POS_SHA="$5"
+            [[ "$OPS_LIVE_SHA" == a703196f7d2e920f25e24a414f82ad0ef9290444 && "$PROVISION_SOURCE_SHA" == b21ea49452ee9976dab30e0d1ad7e0cfc704785f && "$INVENTORY_SHA" == e6ba0c4d642526af6433a0485811d0c95e5a958d && "$ACCOUNTING_SHA" == 58655d89de6f9c57765fcb916486d6e27d66a89c && "$POS_SHA" == 615f1161c654a43856f3def3a4ff5e0bd8db7ccc ]]
+            OPS=/root/repos/operations-command-center
+            git -C "$OPS" fetch --no-tags origin main
+            test "$(git -C "$OPS" rev-parse origin/main)" = "$PROVISION_SOURCE_SHA"
+            work="$(mktemp -d /tmp/hiddenoasis-connection-exact.XXXXXXXX)"
+            trap 'rm -rf "$work"' EXIT
+            for file in provision_scoped_integrations.py provision_stock_request_bridge.py activate_stock_request_connection.py; do
+              git -C "$OPS" show "$PROVISION_SOURCE_SHA:scripts/$file" > "$work/$file"
+            done
+            chmod 0600 "$work"/*
+            # The adapter acquires the existing shared/app locks itself, checks
+            # exact source and live release pins, performs private backup plus
+            # guarded atomic config updates, and verifies both directions with
+            # read-only endpoints. It prints only booleans; no credential values
+            # or staff record contents appear in the workflow log.
+            /usr/bin/python3 "$work/activate_stock_request_connection.py"               --operations "$OPS_LIVE_SHA" --provision-source "$PROVISION_SOURCE_SHA"               --inventory "$INVENTORY_SHA" --accounting "$ACCOUNTING_SHA" --pos "$POS_SHA"               --approved-connection-only
+            test "$(readlink -f /opt/operations-command-center/current)" = "/opt/operations-command-center/releases/$OPS_LIVE_SHA"
+            test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = "$INVENTORY_SHA"
+            test "$(readlink -f /opt/accounting-current)" = "/opt/accounting-releases/$ACCOUNTING_SHA"
+            test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = "$POS_SHA"
+            curl -fsS --max-time 15 https://operations.hiddenoasis.app/api/readyz >/dev/null
+            curl -fsS --max-time 15 https://inventory.hiddenoasis.app/api/v1/ready >/dev/null
+            curl -fsS --max-time 15 https://accounting.hiddenoasis.app/healthz >/dev/null
+            curl -fsS --max-time 15 https://pos.hiddenoasis.app/readyz >/dev/null
+            echo "STOCK_REQUEST_CONNECTION_ONLY_RELEASE_PASS; NO_GRANTS_OR_BUSINESS_DATA_WRITES_AUTHORIZED"
+            CONNECTION
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              bash "$helper" "$OPS_LIVE_SHA" "$PROVISION_SOURCE_SHA" "$INVENTORY_SHA" "$ACCOUNTING_SHA" "$POS_SHA"
+            else
+              sudo -n bash "$helper" "$OPS_LIVE_SHA" "$PROVISION_SOURCE_SHA" "$INVENTORY_SHA" "$ACCOUNTING_SHA" "$POS_SHA"
+            fi
