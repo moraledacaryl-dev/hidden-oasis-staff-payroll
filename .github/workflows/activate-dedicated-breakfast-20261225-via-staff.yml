@@ -1,0 +1,632 @@
+name: Verified dedicated room breakfast connection activation
+
+# Inert definition; separate owner-authorized exact request required after both code releases.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/activate-dedicated-breakfast-20261225.json'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - name: Require separate activation request and completed exact paired code release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+          ACCOUNTING_SHA: 1cc26ae3e6dd1d75faea8b8bbd08d27f70b1a639
+          ACCOUNTING_TREE: 87abb2449a2de6fdcd4863d30bc3fc2ee8ae16a6
+          POS_SHA: 2ff4a6bbb46f034589da78b447b3ac2b20617fdc
+          POS_TREE: 74caee75a548e09497a5ed1338e0d90222912874
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor 760769a3e80eeae4d1bacc93fc3929a8889b60b3 "$BEFORE_SHA"
+          request=".github/deploy-requests/activate-dedicated-breakfast-20261225.json"
+          test "$(git diff --name-only "$BEFORE_SHA" "$RUN_SHA")" = "$request"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" -- "$request" | grep -Fx "$request" >/dev/null
+          test "$(jq -er .target "$request")" = dedicated-breakfast-activation
+          test "$(jq -er .staff_review_base "$request")" = 760769a3e80eeae4d1bacc93fc3929a8889b60b3
+          test "$(jq -er .accounting_sha "$request")" = "$ACCOUNTING_SHA"
+          test "$(jq -er .accounting_tree "$request")" = "$ACCOUNTING_TREE"
+          test "$(jq -er .pos_sha "$request")" = "$POS_SHA"
+          test "$(jq -er .pos_tree "$request")" = "$POS_TREE"
+          # Exact actual run/commit supplied only with the later reviewed activation request.
+          PRIOR_CODE_REQUEST_SHA="$(jq -er .paired_code_request_sha "$request")"
+          PRIOR_CODE_RUN="$(jq -er .paired_code_run "$request")"
+          [[ "$PRIOR_CODE_REQUEST_SHA" =~ ^[0-9a-f]{40}$ && "$PRIOR_CODE_RUN" =~ ^[0-9]+$ ]]
+          git merge-base --is-ancestor "$PRIOR_CODE_REQUEST_SHA" "$BEFORE_SHA"
+          prior_path='.github/deploy-requests/coordinated-guest-fees-20261225.json'
+          test "$(git diff-tree --no-commit-id --name-only -r "$PRIOR_CODE_REQUEST_SHA")" = "$prior_path"
+          git diff-tree --no-commit-id --name-only --diff-filter=A -r "$PRIOR_CODE_REQUEST_SHA" | grep -Fx "$prior_path" >/dev/null
+          prior="$(git show "$PRIOR_CODE_REQUEST_SHA:$prior_path")"
+          jq -e --arg a "$ACCOUNTING_SHA" --arg at "$ACCOUNTING_TREE" --arg p "$POS_SHA" --arg pt "$POS_TREE" '
+            .target=="coordinated-guest-fees-code-production" and .accounting_sha==$a and .accounting_tree==$at and .pos_sha==$p and .pos_tree==$pt
+            and .owner_approved_release==true and .default_disabled_entitlement_code_only==true and .require_zero_entitlement_rows==true
+            and .financial_data_changes_authorized==false and .provision_scoped_config_authorized==false and .create_grants==false
+            and .enable_reference_only_publisher==false and .enable_auto_deductions==false and .enable_breakfast_entitlement_bridge==false
+          ' <<<"$prior" >/dev/null
+          test "$(jq -er .inventory_sha "$request")" = 0a7ddc591be4120d3cd6e65fe6cf2d52ef690725
+          test "$(jq -er .operations_live_sha "$request")" = a703196f7d2e920f25e24a414f82ad0ef9290444
+          test "$(jq -er .operations_main_sha "$request")" = b21ea49452ee9976dab30e0d1ad7e0cfc704785f
+          jq -e '.owner_approved_activation == true and .create_only_dedicated_scope_files == true and .preserve_canonical_base_env_and_manifest == true and .actual_live_orders_authorized == false and .financial_data_changes_authorized == false and .create_grants == false and .enable_reference_only_publisher == false and .enable_auto_deductions == false and .require_zero_entitlement_rows == true and .require_eligible_tax_service_catalog == true and .enable_breakfast_entitlement_bridge == true' "$request" >/dev/null
+          gh api "repos/moraledacaryl-dev/hidden-oasis-staff-payroll/actions/runs/$PRIOR_CODE_RUN" | jq -e --arg sha "$PRIOR_CODE_REQUEST_SHA" '.head_sha==$sha and .event=="push" and .head_branch=="main" and .status=="completed" and .conclusion=="success" and .name=="Verified sequential Accounting and POS configurable guest-fee code release via Staff"' >/dev/null
+          test "$(gh api repos/moraledacaryl-dev/accounting-program-online/commits/main --jq .sha)" = "$ACCOUNTING_SHA"
+          test "$(gh api repos/moraledacaryl-dev/pos-cloud-online/commits/main --jq .sha)" = "$POS_SHA"
+          test "$(gh api "repos/moraledacaryl-dev/accounting-program-online/git/commits/$ACCOUNTING_SHA" --jq .tree.sha)" = "$ACCOUNTING_TREE"
+          test "$(gh api "repos/moraledacaryl-dev/pos-cloud-online/git/commits/$POS_SHA" --jq .tree.sha)" = "$POS_TREE"
+  activate-dedicated:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 30
+    steps:
+      - name: Configure only dedicated root-owned scoped files, validate authority and rollback on failure
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 25m
+          script: |
+            set -euo pipefail
+            set +x
+            helper="$(mktemp /tmp/activate-breakfast-scope.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'RELEASE'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            test -d /run/hiddenoasis-accounting-release
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            OPS=/root/repos/operations-command-center
+            for app in /opt/accounting-program-online /opt/inventory-procurement-online "$OPS" /opt/pos-cloud-online; do
+              test -d "$app/.git"
+              git -C "$app" fetch --no-tags origin main
+            done
+            work="$(mktemp -d /tmp/dedicated-breakfast-guard.XXXXXXXX)"
+            trap 'rm -rf "$work"' EXIT
+            for file in provision_scoped_integrations.py provision_stock_request_bridge.py activate_stock_request_connection.py; do
+              git -C "$OPS" show "b21ea49452ee9976dab30e0d1ad7e0cfc704785f:scripts/$file" > "$work/$file"
+              chmod 0600 "$work/$file"
+              test "$(git -C "$OPS" hash-object "$work/$file")" = "$(git -C "$OPS" rev-parse "b21ea49452ee9976dab30e0d1ad7e0cfc704785f:scripts/$file")"
+            done
+            cat > "$work/activation.py" <<'PYGUARD'
+            #!/usr/bin/env python3
+            """Read-only bridge checks around sequential canonical Accounting and POS installers.
+
+            Not an executable deployment authorization. Run only from reviewed protected Staff
+            workflow after exact main+tree certification. Never run on live from this review copy.
+            """
+            import hashlib
+            import secrets
+            import tempfile
+            import time
+            import urllib.request
+            import urllib.error
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            from decimal import Decimal, InvalidOperation
+            import hmac
+            import json
+            import os
+            from pathlib import Path
+            import re
+            import stat
+            import subprocess
+            import sys
+
+            from provision_scoped_integrations import read_env, parse_env, secure_dir, fsync_dir, valid_key
+            from provision_stock_request_bridge import APPS, KEY_NAMES, TARGETS, URLS, _state
+            from activate_stock_request_connection import json_request, publisher_active
+
+            REPOS = {
+                'inventory': '/opt/inventory-procurement-online',
+                'operations': '/root/repos/operations-command-center',
+                'accounting': '/opt/accounting-program-online',
+                'pos': '/opt/pos-cloud-online',
+            }
+            ENV_FILES = {
+                'operations': Path('/etc/hiddenoasis/operations.env'),
+                'inventory': Path('/etc/hiddenoasis/inventory-backend.env'),
+                'inventory_frontend': Path('/etc/hiddenoasis/inventory-frontend.env'),
+                'accounting': Path('/etc/hiddenoasis/accounting-backend.env'),
+                'accounting_frontend': Path('/etc/hiddenoasis/accounting-frontend.env'),
+                'pos': Path('/etc/hiddenoasis/pos-backend.env'),
+                'pos_frontend': Path('/etc/hiddenoasis/pos-frontend.env'),
+            }
+            BRIDGE_UNITS = {'operations': 'operations-backend.service', 'inventory': 'hiddenoasis-inventory-backend.service'}
+            FRONT_DESK_NAMES = {'Front Desk Lead', 'Pergie Mejares'}
+            INVENTORY = '0a7ddc591be4120d3cd6e65fe6cf2d52ef690725'
+            INVENTORY_TREE = '0aeb91aeff2a7ecb1db927da378216655456d920'
+            ACCOUNTING_TREE = '87abb2449a2de6fdcd4863d30bc3fc2ee8ae16a6'
+            ACCOUNTING = '1cc26ae3e6dd1d75faea8b8bbd08d27f70b1a639'
+            OLD_ACCOUNTING = 'd4622869c395867e0ef97299b87b5d5c4f0e31ac'
+            OLD_ACCOUNTING_TREE = '43b8ecfe5bdc3644f6518295f2b4254ba29124c2'
+            OPS_LIVE = 'a703196f7d2e920f25e24a414f82ad0ef9290444'
+            OPS_MAIN = 'b21ea49452ee9976dab30e0d1ad7e0cfc704785f'
+            OLD_POS = '615f1161c654a43856f3def3a4ff5e0bd8db7ccc'
+            NEW_POS = '2ff4a6bbb46f034589da78b447b3ac2b20617fdc'
+            POS_TREE = '74caee75a548e09497a5ed1338e0d90222912874'
+            OLD_POS_TREE = '4b1819c228007bc782e244f47f18029849a94c92'
+
+
+            def need(condition):
+                if not condition:
+                    raise RuntimeError('Guard failed')
+
+
+            def read_command(args, timeout=20):
+                return subprocess.run(args, check=True, timeout=timeout, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'}).stdout.strip()
+
+
+            def git(app, *args):
+                return read_command(['git', '-C', REPOS[app], *args]).decode()
+
+
+            def database(sql):
+                # Fixed read-only query; no values/rows printed or passed in arguments except SQL.
+                # The protected wrapper does not change grants, classifications, stock or finance.
+                result = read_command(['sudo', '-u', 'postgres', 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+                                       '-d', 'hiddenoasis_inventory_live', '-Atqc',
+                                       'BEGIN READ ONLY; ' + sql + '; COMMIT;'])
+                return result.decode()
+
+
+            def accounting_database(sql):
+                # Only fixed aggregate, read-only schema checks; never read booking/customer data.
+                result = read_command(['sudo', '-u', 'postgres', 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+                                       '-d', 'hiddenoasis_erp_live', '-Atqc',
+                                       'BEGIN READ ONLY; ' + sql + '; COMMIT;'])
+                return result.decode()
+
+
+            def accounting_entitlement_guard():
+                need(accounting_database('SELECT version_num FROM alembic_version') == '0019_breakfast_entitlement')
+                for table in ('breakfast_allowances', 'breakfast_reservations', 'breakfast_guest_slots'):
+                    need(accounting_database("SELECT to_regclass('public." + table + "') IS NOT NULL") == 't')
+                    need(accounting_database('SELECT COUNT(*) FROM public.' + table) == '0')
+                print('ACCOUNTING_ENTITLEMENT_SCHEMA_EMPTY=true', flush=True)
+
+
+            def pos_database(sql):
+                # Fixed, read-only aggregate schema and new-evidence checks; never read existing order details.
+                result = read_command(['sudo', '-u', 'postgres', 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+                                       '-d', 'hiddenoasis_pos_live', '-Atqc',
+                                       'BEGIN READ ONLY; ' + sql + '; COMMIT;'])
+                return result.decode()
+
+
+            def pos_entitlement_guard(migrated):
+                expected = '0016_breakfast_reservation' if migrated else '0015_order_create_idempotency'
+                need(pos_database('SELECT version_num FROM alembic_version') == expected)
+                columns = " FROM information_schema.columns WHERE table_schema='public' AND table_name='pos_orders' AND column_name IN ('breakfast_reservation_id','breakfast_booking_key')"
+                need(pos_database('SELECT COUNT(*)' + columns) == ('2' if migrated else '0'))
+                if migrated:
+                    need(pos_database('SELECT COUNT(*)' + columns + " AND is_nullable='YES'") == '2')
+                    need(pos_database("SELECT COUNT(*) FROM public.pos_orders WHERE breakfast_reservation_id IS NOT NULL OR breakfast_booking_key IS NOT NULL") == '0')
+                    need(pos_database("SELECT COUNT(*) FROM pg_indexes WHERE schemaname='public' AND tablename='pos_orders' AND indexname='uq_pos_breakfast_reservation' AND indexdef LIKE 'CREATE UNIQUE INDEX%'") == '1')
+                need(pos_database("SELECT COUNT(*) FROM public.sync_outbox_events WHERE event_type='breakfast.redemption.link'") == '0')
+                print('POS_ENTITLEMENT_SCHEMA_' + ('MIGRATED_EMPTY' if migrated else 'PRECHECK') + '=true', flush=True)
+
+
+            def grant_state():
+                data = json.loads(database('''SELECT json_build_object(
+                  'grants', COALESCE((SELECT json_agg(row_to_json(g) ORDER BY g.id) FROM operations_stock_request_grants g), '[]'::json),
+                  'locations', COALESCE((SELECT json_agg(json_build_object('id',l.id,'name',l.name) ORDER BY l.id) FROM locations l WHERE l.is_active), '[]'::json))'''))
+                rows, locations = data['grants'], data['locations']
+                need(len(rows) == 2 and len(locations) == 1 and locations[0]['name'] == 'Hidden Oasis')
+                need({r['display_name'] for r in rows} == FRONT_DESK_NAMES)
+                need(len({r['operations_user_id'] for r in rows}) == 2)
+                need(all(r['enabled'] is True and type(r['revision']) is int and r['revision'] == 1
+                         and r['department_name'] == 'Front Desk' and r['location_id'] == locations[0]['id'] for r in rows))
+                return data
+
+
+            def runtime_values(unit, keys):
+                pid = read_command(['systemctl', 'show', '--property', 'MainPID', '--value', unit]).decode()
+                need(re.fullmatch(r'[1-9][0-9]*', pid))
+                raw = Path(f'/proc/{pid}/environ').read_bytes()
+                vals = {}
+                for entry in raw.split(b'\0'):
+                    key, sep, value = entry.partition(b'=')
+                    if sep and key in {k.encode() for k in keys}:
+                        key = key.decode('utf-8', errors='strict')
+                        need(key not in vals)
+                        vals[key] = value.decode('utf-8', errors='strict')
+                return vals
+
+
+            def env_state():
+                snaps = {app: read_env(path, 0) for app, path in ENV_FILES.items()}
+                vals = {app: parse_env(snap[0]) for app, snap in snaps.items()}
+                need(_state({app: vals[app] for app in APPS}) is True)
+                need(not (vals['inventory'].get('OWNER_EMAIL') and vals['inventory'].get('OWNER_PASSWORD')))
+                # The separate breakfast entitlement bridge must remain unconfigured.
+                key_names = {'ACCOUNTING_POS_BREAKFAST_KEY', 'ACCOUNTING_POS_BREAKFAST_URL'}
+                need(all(not vals[app].get(k) for app in ('accounting','accounting_frontend','pos','pos_frontend') for k in key_names))
+                for app, unit in BRIDGE_UNITS.items():
+                    actual = runtime_values(unit, TARGETS)
+                    expected = set(KEY_NAMES) | {URLS[app][0]}
+                    need({k for k in TARGETS if k in actual} == expected)
+                    need(all(hmac.compare_digest(actual[k].encode(), vals[app][k].encode()) for k in expected))
+                return snaps, vals
+
+
+            def pos_transport_state():
+                # This exact POS release uses this generic bridge flag for the catalogue,
+                # recipe integration and sale transport, not a deduction authorization.
+                # Preserve exact flag presence/value privately for both existing services;
+                # never modify or print these values. Missing means the app's default.
+                name = 'INVENTORY_INTEGRATION_ENABLED'
+                state = {unit: runtime_values(unit, {name}) for unit in
+                         ('pos-backend.service', 'pos-sync-worker.service')}
+                allowed = {'true', '1', 'yes', 'on', 'false', '0', 'no', 'off'}
+                need(all(set(values) <= {name} and values.get(name, 'false').strip().lower() in allowed
+                         for values in state.values()))
+                return state
+
+
+            def pos_consumption_guard():
+                # Exact Inventory process_pos_event requires an active POS mapping and
+                # approved, unblocked recipe before writing pos_sale_consumption. Verify
+                # the observed empty baseline in one fixed READ ONLY aggregate query.
+                # The generic POS transport setting is deliberately not treated as this gate.
+                result = json.loads(database("""SELECT json_build_object(
+                  'no_active_mappings', NOT EXISTS(SELECT 1 FROM pos_product_mappings WHERE is_active IS TRUE),
+                  'no_approved_recipes', NOT EXISTS(SELECT 1 FROM recipes WHERE status='approved'),
+                  'no_pos_consumption_or_reversal_docs', NOT EXISTS(SELECT 1 FROM stock_documents WHERE document_type IN ('pos_sale_consumption','pos_sale_reversal')),
+                  'no_pos_sale_events', NOT EXISTS(SELECT 1 FROM pos_sale_events))"""))
+                expected = {'no_active_mappings','no_approved_recipes','no_pos_consumption_or_reversal_docs','no_pos_sale_events'}
+                need(isinstance(result, dict) and set(result) == expected and all(result[k] is True for k in expected))
+                return True
+
+
+            def compare_envs(before, after):
+                need(before.keys() == after.keys())
+                for app in before:
+                    old, ost = before[app]; new, nst = after[app]
+                    need(hmac.compare_digest(old, new))
+                    need((ost.st_dev, ost.st_ino, ost.st_mtime_ns, stat.S_IMODE(ost.st_mode), ost.st_uid, ost.st_gid) ==
+                         (nst.st_dev, nst.st_ino, nst.st_mtime_ns, stat.S_IMODE(nst.st_mode), nst.st_uid, nst.st_gid))
+
+
+            def source_guard(accounting_live,pos_live):
+                pins = {'inventory': INVENTORY, 'operations': OPS_MAIN, 'accounting': ACCOUNTING, 'pos': NEW_POS}
+                for app, sha in pins.items():
+                    need(git(app, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main').split() == [sha, 'refs/heads/main'])
+                need(git('inventory', 'rev-parse', INVENTORY+'^{tree}') == INVENTORY_TREE)
+                need(git('accounting', 'rev-parse', ACCOUNTING+'^{tree}') == ACCOUNTING_TREE)
+                need(git('accounting', 'rev-parse', OLD_ACCOUNTING+'^{tree}') == OLD_ACCOUNTING_TREE)
+                need(git('inventory','rev-parse','HEAD') == INVENTORY)
+                need(git('inventory','status','--porcelain','--untracked-files=no') == '')
+                need(git('pos','rev-parse', NEW_POS+'^{tree}') == POS_TREE)
+                need(git('pos','rev-parse', OLD_POS+'^{tree}') == OLD_POS_TREE)
+                need(git('pos','rev-parse','HEAD') == pos_live)
+                need(git('pos','status','--porcelain','--untracked-files=no') == '')
+                need(os.path.realpath('/opt/accounting-current') == '/opt/accounting-releases/'+accounting_live)
+                need(os.path.realpath('/opt/operations-command-center/current') == '/opt/operations-command-center/releases/'+OPS_LIVE)
+                expected = {'scripts/provision_stock_request_bridge.py','scripts/activate_stock_request_connection.py',
+                            'backend/tests/test_stock_request_bridge_provision.py','backend/tests/test_stock_request_connection_adapter.py',
+                            'docs/STOCK_REQUEST_CONNECTION_ACTIVATION.md'}
+                need(set(git('operations','diff','--name-only',OPS_LIVE,OPS_MAIN).splitlines()) == expected)
+                need(publisher_active() is False)
+
+
+            def read_health(vals, grants):
+                # Loopback, verified trusted runtime keys, no redirect or proxy. Only read-only
+                # roster and catalog POST endpoints. Never submit, call grant endpoints, or log bodies.
+                ops = 'http://127.0.0.1:8200'; inv = 'http://127.0.0.1:8300'
+                live = json_request(ops, '/api/livez')
+                need(live.get('status') == 'ok' and live.get('release_sha') == OPS_LIVE)
+                opready = json_request(ops, '/api/readyz')
+                need(opready.get('release_sha') == OPS_LIVE and opready.get('ready') is True
+                     and all(opready['checks'][key]['ok'] is True for key in ('database','migrations','storage','security')))
+                invready = json_request(inv, '/api/v1/ready')
+                need(invready.get('status') == 'ready' and invready.get('database') == 'ok')
+                need(json_request('http://127.0.0.1:8000', '/healthz').get('ok') is True)
+                need(json_request('http://127.0.0.1:8100', '/readyz').get('sales_ready') is True)
+                need(json_request('http://127.0.0.1:8100', '/readyz/integrations').get('integrations_ready') is True)
+                roster = json_request(ops, '/api/integrations/stock-request-staff/roster',
+                    headers={'X-Integration-Api-Key': vals['inventory'][KEY_NAMES[0]]}, payload={})
+                need(isinstance(roster,list) and 1 <= len(roster) <= 500)
+                need(all(isinstance(row,dict) and type(row.get('operations_user_id')) is int and row['operations_user_id'] > 0
+                         and isinstance(row.get('display_name'),str) and isinstance(row.get('departments'),list) for row in roster))
+                by_id = {row['operations_user_id']:row for row in roster}; need(len(by_id) == len(roster))
+                for grant in grants['grants']:
+                    who = by_id.get(grant['operations_user_id'], {})
+                    need(who.get('display_name') == grant['display_name'] and 'Front Desk' in who.get('departments',[]))
+                    catalog = json_request(inv, '/api/v1/integrations/stock-requests/catalog',
+                        headers={'X-Integration-Token':vals['operations'][KEY_NAMES[1]]},
+                        payload={'operations_user_id':grant['operations_user_id'],'location_id':grant['location_id']})
+                    need(isinstance(catalog,dict) and set(catalog)=={'locations','location_id','items'})
+                    need(catalog['location_id']==grant['location_id'] and catalog['locations']==[
+                        {'id':grant['location_id'],'name':'Hidden Oasis','grant_revision':1}])
+                    need(isinstance(catalog['items'],list))
+                # If another roster member exists, prove missing grant fails closed without creating a request.
+                others = [row for row in roster if row['operations_user_id'] not in {g['operations_user_id'] for g in grants['grants']}]
+                if others:
+                    result = json_request(inv, '/api/v1/integrations/stock-requests/catalog',
+                        headers={'X-Integration-Token':vals['operations'][KEY_NAMES[1]]},
+                        payload={'operations_user_id':others[0]['operations_user_id'],'location_id':None})
+                    need(result == {'locations':[],'location_id':None,'items':[]})
+
+
+            def dedicated_unit_guard(accounting_live, pos_live):
+                configs=(('accounting-backend.service',Path('/opt/accounting-current/deploy/systemd/accounting-backend.service'),'/etc/hiddenoasis/accounting-breakfast.env',accounting_live==ACCOUNTING),
+                         ('pos-backend.service',Path('/opt/pos-cloud-online/deploy/systemd/pos-backend.service'),'/etc/hiddenoasis/pos-breakfast.env',pos_live==NEW_POS),
+                         ('pos-sync-worker.service',Path('/opt/pos-cloud-online/deploy/systemd/pos-sync-worker.service'),'/etc/hiddenoasis/pos-breakfast.env',pos_live==NEW_POS))
+                for unit,source,path,expected in configs:
+                    installed=Path('/etc/systemd/system')/unit
+                    need(installed.read_bytes()==source.read_bytes())
+                    need((('EnvironmentFile=-'+path) in source.read_text().splitlines())==expected)
+                    effective=read_command(['systemctl','show',unit,'--property=EnvironmentFiles','--value']).decode()
+                    need((path in effective)==expected)
+                print('DEDICATED_BACKEND_UNIT_CONTRACT_VERIFIED=true',flush=True)
+
+
+            EXPECTED_MENU_FINGERPRINT='c3d233a780ec6bd6e8679d3d1e1af6aaea091c1db00f21376a6e880dd19f0252'
+
+
+            def catalog_readiness():
+                # Catalog-only aggregate plus option structure/price validation, no item names, booking or receipt details logged.
+                available='is_active IS TRUE AND is_available IS TRUE AND availability_override IS DISTINCT FROM FALSE'
+                breakfast="(lower(trim(COALESCE(module_slug,'')))='breakfast' OR lower(trim(COALESCE(category_name,''))) IN ('breakfast','all-day breakfast'))"
+                eligible='('+available+' AND '+breakfast+')'
+                query="SELECT json_build_object('breakfast_module_count',COUNT(*) FILTER(WHERE lower(trim(COALESCE(module_slug,'')))='breakfast'), 'breakfast_category_count',COUNT(*) FILTER(WHERE lower(trim(COALESCE(category_name,'')))='breakfast'), 'all_day_breakfast_category_count',COUNT(*) FILTER(WHERE lower(trim(COALESCE(category_name,'')))='all-day breakfast'), 'active_available_breakfast',COUNT(*) FILTER(WHERE "+eligible+"), 'breakfast_zero_tax_service',COUNT(*) FILTER(WHERE "+eligible+" AND COALESCE(tax_rate,0)=0 AND COALESCE(service_charge_rate,0)=0), 'breakfast_nonzero_tax_service',COUNT(*) FILTER(WHERE "+eligible+" AND (COALESCE(tax_rate,0)<>0 OR COALESCE(service_charge_rate,0)<>0)), 'negative_addon_prices',COUNT(*) FILTER(WHERE "+available+" AND NOT "+breakfast+" AND price<0), 'zero_addon_prices',COUNT(*) FILTER(WHERE "+available+" AND NOT "+breakfast+" AND price=0)) FROM public.catalog_items"
+                result=json.loads(pos_database(query))
+                need(set(result)=={'breakfast_module_count','breakfast_category_count','all_day_breakfast_category_count','active_available_breakfast','breakfast_zero_tax_service','breakfast_nonzero_tax_service','negative_addon_prices','zero_addon_prices'} and all(type(x) is int and x>=0 for x in result.values()))
+                need(result['breakfast_zero_tax_service']+result['breakfast_nonzero_tax_service']==result['active_available_breakfast'])
+                # Hash only the owner-verified exact available menu SKU/normal-price pairs; never log item identifiers/names/prices.
+                menu=json.loads(pos_database("SELECT COALESCE(json_agg(json_build_array(sku_code,price::text) ORDER BY sku_code),'[]'::json) FROM public.catalog_items WHERE "+eligible))
+                need(isinstance(menu,list) and len(menu)==result['active_available_breakfast'])
+                try:
+                    pairs=sorted((str(sku),format(Decimal(str(price)).quantize(Decimal('0.01')),'f')) for sku,price in menu)
+                    menu_match=hmac.compare_digest(hashlib.sha256(json.dumps(pairs,separators=(',',':')).encode()).hexdigest(),EXPECTED_MENU_FINGERPRINT)
+                except (ValueError,InvalidOperation,TypeError):menu_match=False
+                result['owner_verified_menu_exact_match']=menu_match
+                rows=json.loads(pos_database("SELECT COALESCE(json_agg(COALESCE(modifier_groups_json,'[]')),'[]'::json) FROM public.catalog_items WHERE "+available))
+                need(isinstance(rows,list) and len(rows)<=10000)
+                invalid=negative=positive=zero=0
+                for raw in rows:
+                    try:
+                        groups=json.loads(raw or '[]');need(isinstance(groups,list));ids=set()
+                        for group in groups:
+                            need(isinstance(group,dict) and group.get('id') and isinstance(group.get('options',[]),list))
+                            gid=str(group['id']);need(gid not in ids);ids.add(gid);labels=set()
+                            for option in group.get('options',[]):
+                                need(isinstance(option,dict) and isinstance(option.get('label'),str) and option['label'] and option['label'] not in labels);labels.add(option['label'])
+                                price=Decimal(str(option.get('price_delta') or 0));need(price.is_finite() and abs(price)<=Decimal('1000000') and price==price.quantize(Decimal('0.01')))
+                                if price<0:negative+=1
+                                elif price>0:positive+=1
+                                else:zero+=1
+                    except (ValueError,RuntimeError,InvalidOperation,TypeError):invalid+=1
+                result.update({'invalid_option_configurations':invalid,'negative_modifier_prices':negative,'positive_priced_options':positive,'zero_priced_options':zero})
+                print('POS_BREAKFAST_CATALOG_READONLY_COUNTS='+json.dumps(result,sort_keys=True),flush=True)
+                compatible=menu_match and result['active_available_breakfast']>0 and result['breakfast_nonzero_tax_service']==0 and result['negative_addon_prices']==0 and result['zero_addon_prices']==0 and invalid==0 and negative==0
+                print('POS_BREAKFAST_CATALOG_ACTIVATION_COMPATIBLE='+str(compatible).lower(),flush=True)
+                return compatible
+
+
+            DEDICATED = {'accounting': Path('/etc/hiddenoasis/accounting-breakfast.env'), 'pos': Path('/etc/hiddenoasis/pos-breakfast.env')}
+            BREAKFAST_KEY='ACCOUNTING_POS_BREAKFAST_KEY'
+            BREAKFAST_URL='ACCOUNTING_POS_BREAKFAST_URL'
+            URL='http://127.0.0.1:8000'
+            KEY_NAMES_ONLY={BREAKFAST_KEY,BREAKFAST_URL}
+
+
+            def dedicated_absent():
+                need(all(not p.exists() and not p.is_symlink() for p in DEDICATED.values()))
+
+
+            def scoped_runtime(secret=None):
+                expected={'accounting-backend.service':{},'pos-backend.service':{},'pos-sync-worker.service':{},
+                          'accounting-frontend.service':{},'accounting-operations-outbox.service':{},'pos-frontend.service':{}}
+                if secret is not None:
+                    expected['accounting-backend.service']={BREAKFAST_KEY:secret}
+                    for unit in ('pos-backend.service','pos-sync-worker.service'):expected[unit]={BREAKFAST_KEY:secret,BREAKFAST_URL:URL}
+                for unit,values in expected.items():
+                    actual=runtime_values(unit,KEY_NAMES_ONLY)
+                    need(actual.keys()==values.keys() and all(hmac.compare_digest(actual[k].encode(),values[k].encode()) for k in values))
+
+
+            def manifest_base_hashes(snapshots):
+                # Original immutable release manifest is checked before and after; never amend it.
+                manifest=Path('/opt/accounting-current/.release-manifest')
+                need(manifest.is_file() and not manifest.is_symlink())
+                entries=[line.split('=',1) for line in manifest.read_text().splitlines() if '=' in line]
+                need(len({key for key,_ in entries})==len(entries));values=dict(entries)
+                for app,field in [('accounting','backend_env_sha256'),('accounting_frontend','frontend_env_sha256')]:
+                    need(hmac.compare_digest(values[field],hashlib.sha256(snapshots[app][0]).hexdigest()))
+                need(values['release_sha']==ACCOUNTING and values['tree_sha']==ACCOUNTING_TREE and values['alembic_head']=='0019_breakfast_entitlement')
+                return manifest.read_bytes()
+
+
+            def current_runtime_env(unit):
+                pid=read_command(['systemctl','show','--property','MainPID','--value',unit]).decode()
+                need(re.fullmatch(r'[1-9][0-9]*',pid))
+                env={}
+                for entry in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0'):
+                    name,sep,value=entry.partition(b'=')
+                    if sep:
+                        key=name.decode('utf-8');need(key not in env);env[key]=value.decode('utf-8')
+                return env
+
+
+            def current_day():return datetime.now(ZoneInfo('Asia/Manila')).date().isoformat()
+
+
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self,*args,**kwargs):return None
+
+
+            def read_probe(url,secret=None):
+                opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+                headers={'X-Breakfast-Service-Key':secret} if secret is not None else {}
+                try:
+                    with opener.open(urllib.request.Request(url,headers=headers),timeout=8) as res:
+                        body=res.read(65537);need(len(body)<=65536)
+                        return res.status,json.loads(body)
+                except urllib.error.HTTPError as err:
+                    return err.code,None
+
+
+            def deny_disabled():
+                endpoint=URL+'/api/breakfast/service/allowances/'+current_day()
+                need(read_probe(endpoint)[0]==503)
+                need(read_probe('http://127.0.0.1:8100/api/breakfast/choices')[0] in (401,403))
+
+
+            def verify_authority(secret):
+                endpoint=URL+'/api/breakfast/service/allowances/'+current_day()
+                need(read_probe(endpoint)[0]==401)
+                wrong=secrets.token_urlsafe(48);need(not hmac.compare_digest(wrong,secret))
+                need(read_probe(endpoint,wrong)[0]==401)
+                need(read_probe(endpoint,secret)==(200,[]))
+                need(read_probe('http://127.0.0.1:8100/api/breakfast/choices')[0] in (401,403))
+                # Exercise the exact deployed POS bridge with the actual backend runtime environment,
+                # no login credential, no reservation or order: only authenticated read-only allowance GET.
+                runtime=current_runtime_env('pos-backend.service')
+                code="from app.services.breakfast_orders import config,call; from app.services.pos_service import today_iso; assert config()[0]=='http://127.0.0.1:8000'; assert call('allowances/'+today_iso())==[]; print('SCOPED_POS_READ_OK')"
+                proc=subprocess.run(['/opt/pos-cloud-online/backend/.venv/bin/python','-c',code],cwd='/opt/pos-cloud-online/backend',env=runtime,
+                                    stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,timeout=20,check=True)
+                need(proc.stdout.strip()=='SCOPED_POS_READ_OK')
+                print('BREAKFAST_CORRECT_KEY_READ_AND_MISSING_WRONG_KEY_DENIED=true',flush=True)
+
+
+            def actual_fee_settings():
+                # Canonical helper exact production read-only transaction; only booleans returned, no settings/guest rows printed.
+                code="from decimal import Decimal; from sqlalchemy import text; from app.db.database import SessionLocal; from app.services.system_settings_service import guest_charge_settings; import json; db=SessionLocal(); db.execute(text('SET TRANSACTION READ ONLY')); fees=guest_charge_settings(db); print(json.dumps({'valid':True,'default_breakfast':fees['additional_breakfast_price']==Decimal('200.00'),'default_bed':fees['extra_bed_unit_fee']==Decimal('300.00')})); db.rollback(); db.close()"
+                result=subprocess.run(['/opt/accounting-current/backend/.venv/bin/python','-c',code],cwd='/opt/accounting-current/backend',env=current_runtime_env('accounting-backend.service'),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,timeout=20,check=True)
+                data=json.loads(result.stdout);need(set(data)=={'valid','default_breakfast','default_bed'} and data['valid'] is True and all(type(v) is bool for v in data.values()))
+                print('OWNER_GUEST_FEE_SETTINGS_READONLY='+json.dumps(data,sort_keys=True),flush=True)
+
+
+            def expected_dedicated(secret):return {'accounting':f'{BREAKFAST_KEY}={secret}\n'.encode(),'pos':f'{BREAKFAST_KEY}={secret}\n{BREAKFAST_URL}={URL}\n'.encode()}
+
+
+            def allocate_secret(vals):
+                secret=secrets.token_urlsafe(48)
+                need(valid_key(secret) and all(not hmac.compare_digest(secret.encode(),v.encode()) for group in vals.values() for v in group.values()))
+                return secret
+
+
+            def create_dedicated(secret, created):
+                # Stage both *new* files first, then no-clobber atomic links. Never overwrite an existing file.
+                dedicated_absent();expected=expected_dedicated(secret);staged={}
+                try:
+                    for name,path in DEDICATED.items():
+                        secure_dir(path.parent,0)
+                        fd,temp=tempfile.mkstemp(prefix='.breakfast-scope-',dir=path.parent)
+                        staged[name]=Path(temp)
+                        with os.fdopen(fd,'wb') as f:
+                            os.fchown(f.fileno(),0,0);os.fchmod(f.fileno(),0o600);f.write(expected[name]);f.flush();os.fsync(f.fileno())
+                    dedicated_absent()
+                    for name,path in DEDICATED.items():
+                        # link() cannot overwrite an unexpected existing path; exact inode is recorded for rollback.
+                        original=staged[name].lstat();os.link(staged[name],path,follow_symlinks=False)
+                        created[name]=(original.st_dev,original.st_ino,expected[name]);staged[name].unlink();fsync_dir(path.parent)
+                        raw,st=read_env(path,0);need((st.st_dev,st.st_ino)==created[name][:2] and raw==expected[name] and stat.S_IMODE(st.st_mode)==0o600 and st.st_gid==0)
+                    print('DEDICATED_SCOPE_FILES_CREATED_ROOT_ONLY=true',flush=True)
+                finally:
+                    for path in staged.values():
+                        try:path.unlink()
+                        except FileNotFoundError:pass
+
+
+            def remove_created(created):
+                # Never remove pre-existing, edited or replaced files. The permission scope is exactly the two files created here.
+                for name,record in created.items():
+                    path=DEDICATED[name]
+                    raw,st=read_env(path,0)
+                    need((st.st_dev,st.st_ino)==record[:2] and hmac.compare_digest(raw,record[2]))
+                for name in created:
+                    path=DEDICATED[name];path.unlink();fsync_dir(path.parent)
+                dedicated_absent()
+
+
+            def wait_json(url,flag,attempts=45):
+                for _ in range(attempts):
+                    try:
+                        status,payload=read_probe(url)
+                        if status==200 and isinstance(payload,dict) and payload.get(flag) is True:return
+                    except Exception:pass
+                    time.sleep(1)
+                raise RuntimeError('Scoped service readiness failed')
+
+
+            def restart_scoped():
+                subprocess.run(['systemctl','restart','accounting-backend.service'],check=True,timeout=60)
+                wait_json(URL+'/healthz','ok')
+                subprocess.run(['systemctl','restart','pos-backend.service'],check=True,timeout=60)
+                wait_json('http://127.0.0.1:8100/healthz','ok')
+                subprocess.run(['systemctl','restart','pos-sync-worker.service'],check=True,timeout=60)
+                # Existing POS frontend depends on backend; only start if stopped by dependency, no frontend env changes.
+                if subprocess.run(['systemctl','is-active','--quiet','pos-frontend.service']).returncode:
+                    subprocess.run(['systemctl','start','pos-frontend.service'],check=True,timeout=60)
+                wait_json('http://127.0.0.1:8100/readyz','sales_ready')
+                wait_json('http://127.0.0.1:8100/readyz/integrations','integrations_ready')
+                for url in ('https://pos.hiddenoasis.app/login','https://accounting.hiddenoasis.app/login'):
+                    for _ in range(30):
+                        if subprocess.run(['curl','-fLsS','--max-time','5',url,'-o','/dev/null'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:break
+                        time.sleep(1)
+                    else:raise RuntimeError('Public frontend readiness failed')
+
+
+            def main():
+                need(len(sys.argv)==1 and os.geteuid()==0)
+                source_guard(ACCOUNTING,NEW_POS);dedicated_unit_guard(ACCOUNTING,NEW_POS)
+                accounting_entitlement_guard();pos_entitlement_guard(True)
+                need(database('SELECT version_num FROM alembic_version')=='0042_request_departments')
+                dedicated_absent();scoped_runtime();deny_disabled()
+                before,vals=env_state();manifest=manifest_base_hashes(before);grants=grant_state();read_health(vals,grants);transport=pos_transport_state();need(pos_consumption_guard())
+                need(catalog_readiness());actual_fee_settings()
+                secret=allocate_secret(vals);created={};restart_attempted=False
+                try:
+                    create_dedicated(secret,created);restart_attempted=True;restart_scoped()
+                    source_guard(ACCOUNTING,NEW_POS);dedicated_unit_guard(ACCOUNTING,NEW_POS)
+                    after,current=env_state();compare_envs(before,after);need(manifest_base_hashes(after)==manifest)
+                    need(grant_state()==grants and pos_transport_state()==transport and pos_consumption_guard())
+                    scoped_runtime(secret);read_health(current,grants);verify_authority(secret)
+                    accounting_entitlement_guard();pos_entitlement_guard(True);need(catalog_readiness())
+                    print('DEDICATED_BREAKFAST_CONNECTION_ENABLED_VERIFIED=true',flush=True)
+                except BaseException:
+                    # Any partial or failed activation rolls back only the newly created exact files. No business records are erased.
+                    if created:
+                        remove_created(created)
+                        if restart_attempted:restart_scoped()
+                        scoped_runtime();deny_disabled()
+                        after,current=env_state();compare_envs(before,after);need(manifest_base_hashes(after)==manifest)
+                        need(grant_state()==grants and pos_transport_state()==transport and pos_consumption_guard())
+                        read_health(current,grants);print('DEDICATED_SCOPE_ROLLBACK_DISABLED_VERIFIED=true',flush=True)
+                    raise
+
+            if __name__=='__main__':
+                try:main()
+                except BaseException:
+                    print('DEDICATED_BREAKFAST_CONNECTION_ENABLED_VERIFIED=false',file=sys.stderr,flush=True);sys.exit(1)
+            PYGUARD
+            chmod 0600 "$work/activation.py"
+            /usr/bin/python3 "$work/activation.py"
+            RELEASE
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then bash "$helper"; else sudo -n bash "$helper"; fi
