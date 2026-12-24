@@ -1,0 +1,169 @@
+name: Verified default-disabled stock request bridge release via Staff
+
+# One-time, exact SHA release. Request must be separately added after review.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/inventory-stock-request-bridge-disabled-20261224.json'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    outputs:
+      inventory_sha: ${{ steps.exact.outputs.inventory_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - id: exact
+        name: Verify explicit request and each current exact main quality gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+          ACCOUNTING_SHA: 58655d89de6f9c57765fcb916486d6e27d66a89c
+          EXPECTED_INVENTORY_TREE: 5f773f33855a8fa309081d08debc4ee8020b8e06
+          OPERATIONS_SHA: 59435c3d2a06eba35b70e861f08a41cd168a957b
+        run: |
+          set -euo pipefail
+          request=".github/deploy-requests/inventory-stock-request-bridge-disabled-20261224.json"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" -- "$request" | grep -Fx "$request" >/dev/null
+          test "$(jq -er .target "$request")" = inventory-stock-request-bridge-disabled-production
+          test "$(jq -er .accounting_sha "$request")" = "$ACCOUNTING_SHA"
+          INVENTORY_SHA="$(jq -er .inventory_sha "$request")"
+          test "$INVENTORY_SHA" = e6ba0c4d642526af6433a0485811d0c95e5a958d
+          [[ "$INVENTORY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(gh api "repos/moraledacaryl-dev/inventory-procurement/git/commits/$INVENTORY_SHA" --jq .tree.sha)" = "$EXPECTED_INVENTORY_TREE"
+          test "$(jq -er .operations_sha "$request")" = "$OPERATIONS_SHA"
+          jq -e '.financial_data_changes_authorized == false and .provision_scoped_config_authorized == false and .enable_reference_only_publisher == false' "$request" >/dev/null
+          verify() {
+            local repo="$1" sha="$2"; shift 2
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$sha"
+            local runs
+            runs="$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=push&per_page=100")"
+            local name
+            for name in "$@"; do
+              jq -e --arg name "$name" --arg sha "$sha" '
+                [.workflow_runs[] | select(.name==$name and .head_sha==$sha and .head_branch=="main" and .event=="push")]
+                | sort_by((.run_started_at // .created_at),.id,(.run_attempt//1)) | last
+                | .status=="completed" and .conclusion=="success"
+              ' <<<"$runs" >/dev/null
+              echo "QUALITY GATE PASS: $repo $name"
+            done
+          }
+          verify moraledacaryl-dev/accounting-program-online "$ACCOUNTING_SHA" 'CI' # Canonical Accounting dispatch requires CI; DR/smoke workflows are path-scoped and unchanged.
+          verify moraledacaryl-dev/inventory-procurement "$INVENTORY_SHA" 'CI' 'Browser Acceptance' 'Resilience Assurance' 'Deployment Validation' 'Native Deployment Validation' 'Visual Certification'
+          verify moraledacaryl-dev/operations-command-center "$OPERATIONS_SHA" 'Verify' 'Security Audit'
+          echo "inventory_sha=$INVENTORY_SHA" >> "$GITHUB_OUTPUT"
+  recover-inventory:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 55
+    steps:
+      - name: Recover only Inventory through canonical verified release
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        env:
+          ACCOUNTING_SHA: 58655d89de6f9c57765fcb916486d6e27d66a89c
+          INVENTORY_SHA: ${{ needs.certify.outputs.inventory_sha }}
+          OPERATIONS_SHA: 59435c3d2a06eba35b70e861f08a41cd168a957b
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          envs: ACCOUNTING_SHA,INVENTORY_SHA,OPERATIONS_SHA
+          command_timeout: 45m
+          script: |
+            set -euo pipefail
+            helper="$(mktemp /tmp/hiddenoasis-inventory-recovery.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'RECOVERY'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            ACCOUNTING_SHA="$1"; INVENTORY_SHA="$2"; OPERATIONS_SHA="$3"
+            [[ "$ACCOUNTING_SHA" == 58655d89de6f9c57765fcb916486d6e27d66a89c && "$OPERATIONS_SHA" == 59435c3d2a06eba35b70e861f08a41cd168a957b && "$INVENTORY_SHA" == e6ba0c4d642526af6433a0485811d0c95e5a958d ]]
+            ACCT=/opt/accounting-program-online
+            INV=/opt/inventory-procurement-online
+            OPS=/root/repos/operations-command-center
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            for app in "$ACCT" "$INV" "$OPS"; do git -C "$app" fetch --no-tags origin main; done
+            test "$(git -C "$ACCT" rev-parse origin/main)" = "$ACCOUNTING_SHA"
+            test "$(git -C "$INV" rev-parse origin/main)" = "$INVENTORY_SHA"
+            test "$(git -C "$INV" rev-parse "$INVENTORY_SHA^{tree}")" = 5f773f33855a8fa309081d08debc4ee8020b8e06
+            test "$(git -C "$OPS" rev-parse origin/main)" = "$OPERATIONS_SHA"
+            test "$(git -C "$OPS" rev-parse "$OPERATIONS_SHA^{tree}")" = f0c5f708587c00ee5133b8706ae435feca1052dc
+            if systemctl is-active --quiet operations-staff-purchase-publisher.timer || systemctl is-active --quiet operations-staff-purchase-publisher.service; then
+              echo 'Existing publisher active. Check release binding first.'
+              exit 1
+            fi
+            test "$(readlink -f /opt/accounting-current)" = "/opt/accounting-releases/$ACCOUNTING_SHA"
+            test "$(readlink -f /opt/operations-command-center/current)" = "/opt/operations-command-center/releases/$OPERATIONS_SHA"
+            curl -fsS https://operations.hiddenoasis.app/api/readyz | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data["ready"] is True and data["release_sha"] == sys.argv[1]' "$OPERATIONS_SHA"
+            curl -fsS http://127.0.0.1:8000/healthz >/dev/null
+            test "$(git -C "$INV" rev-parse HEAD)" = "a838527e13de5e303a58a1238065276c76954a4f"
+            test -z "$(git -C "$INV" status --porcelain --untracked-files=no)"
+            verify_bridge_disabled() {
+              # Use the same service environment the canonical installer loads.
+              # Inspect only non-empty status of the three new variables; never print secret values.
+              bash -c '
+                set +x
+                set -a
+                source "$1"
+                set +a
+                for name in INVENTORY_STOCK_REQUEST_ROSTER_KEY OPERATIONS_STOCK_REQUEST_COMMAND_KEY OPERATIONS_STOCK_REQUEST_URL; do
+                  if [[ -n "${!name:-}" ]]; then echo "Bridge variable already configured; stop: $name" >&2; exit 1; fi
+                done
+                if [[ -n "${OWNER_EMAIL:-}" && -n "${OWNER_PASSWORD:-}" ]]; then
+                  echo "Owner bootstrap variables are configured; stop." >&2
+                  exit 1
+                fi
+              ' _ /etc/hiddenoasis/inventory-backend.env
+              pid="$(systemctl show --property MainPID --value hiddenoasis-inventory-backend.service)"
+              [[ "$pid" =~ ^[1-9][0-9]*$ ]]
+              python3 - "$pid" <<'PY'
+            import sys
+            keys = {b'INVENTORY_STOCK_REQUEST_ROSTER_KEY', b'OPERATIONS_STOCK_REQUEST_COMMAND_KEY', b'OPERATIONS_STOCK_REQUEST_URL'}
+            with open('/proc/' + sys.argv[1] + '/environ','rb') as handle:
+                for entry in handle.read().split(b'\0'):
+                    name, sep, val = entry.partition(b'=')
+                    if sep and name in keys and val.strip():
+                        raise SystemExit('Bridge runtime variable already configured; stop: ' + name.decode())
+            print('INVENTORY STOCK REQUEST BRIDGE: DEFAULT DISABLED')
+            PY
+            }
+            verify_bridge_disabled
+
+            work="$(mktemp -d /tmp/hiddenoasis-inventory-recovery-exact.XXXXXXXX)"
+            trap 'rm -rf "$work"' EXIT
+            git -C "$OPS" show "$OPERATIONS_SHA:scripts/provision_scoped_integrations.py" > "$work/provision_scoped_integrations.py"
+            # READ ONLY: existing pair credentials and exact Accounting manifest, no --apply.
+            python3 "$work/provision_scoped_integrations.py" --operations-sha "$OPERATIONS_SHA" --inventory-sha "$INVENTORY_SHA" --accounting-sha "$ACCOUNTING_SHA"
+            git -C "$INV" show "$INVENTORY_SHA:deploy/release-native.sh" > "$work/inventory-release-native.sh"
+            chmod 0700 "$work/inventory-release-native.sh"
+            bash "$work/inventory-release-native.sh" "$INVENTORY_SHA"
+            test "$(git -C "$INV" rev-parse HEAD)" = "$INVENTORY_SHA"
+            verify_bridge_disabled
+            test "$(sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d hiddenoasis_inventory_live -Atqc 'SELECT version_num FROM alembic_version')" = "0041_operations_stock_requests"
+            test "$(sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d hiddenoasis_inventory_live -Atqc 'SELECT COUNT(*) FROM operations_stock_request_grants')" = "0"
+            echo "INVENTORY BRIDGE SCHEMA 0041 VERIFIED; ZERO GRANTS; DEFAULT DISABLED"
+            curl -fsS http://127.0.0.1:8300/api/v1/ready >/dev/null
+            python3 "$INV/deploy/verify-frontend-assets.py" https://inventory.hiddenoasis.app/login
+            echo "INVENTORY_STOCK_REQUEST_BRIDGE_DISABLED_RELEASE_PASS sha=$INVENTORY_SHA"
+            RECOVERY
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              bash "$helper" "$ACCOUNTING_SHA" "$INVENTORY_SHA" "$OPERATIONS_SHA"
+            else
+              sudo -n bash "$helper" "$ACCOUNTING_SHA" "$INVENTORY_SHA" "$OPERATIONS_SHA"
+            fi
