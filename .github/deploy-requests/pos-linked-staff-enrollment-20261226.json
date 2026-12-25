@@ -1,0 +1,14 @@
+{
+  "target": "pos-linked-staff-enrollment-code-only-production",
+  "release_sha": "7782111cf957c43078c6de307cfbb8e1a5357dcd",
+  "reviewed_candidate": "90339bf2a1a1767d798994e70f698a725d0e7657",
+  "release_tree": "aabb7b0cc2f4ef764b90a17e366c41b2f450fb2b",
+  "previous_pos_sha": "75ada2b4304dcced74b7b35fdad3727c3e2384f7",
+  "previous_tree": "dc79efd3b1aacdf0a642462e31a2a1a9c7430853",
+  "schema_revision": "0017_breakfast_drink_task",
+  "owner_approved_release": true,
+  "create_employee_accounts": false,
+  "enable_overnight_breakfast": false,
+  "enable_stock_deductions": false,
+  "financial_data_changes_authorized": false
+}
