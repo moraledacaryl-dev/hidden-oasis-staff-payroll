@@ -1,0 +1,160 @@
+name: Protected read-only other app cache census
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/read-only-other-app-cache-census-20261225.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  census:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - name: Measure known generated caches without deletion
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 12m
+          script: |
+            set -euo pipefail
+            set +x
+            helper="$(mktemp /tmp/other-app-cache-census.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'CENSUS'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            runtime_guard() {
+              test "$(readlink -f /opt/accounting-current)" = /opt/accounting-releases/1cc26ae3e6dd1d75faea8b8bbd08d27f70b1a639
+              test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = 2ff4a6bbb46f034589da78b447b3ac2b20617fdc
+              test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa
+              test "$(basename "$(readlink -f /opt/operations-command-center/current)")" = a703196f7d2e920f25e24a414f82ad0ef9290444
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0019_breakfast_entitlement
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0016_breakfast_reservation
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_inventory_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0042_request_departments
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc "BEGIN READ ONLY; SELECT to_regclass('public.breakfast_plan_slots') IS NOT NULL; COMMIT;")" = f
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc "BEGIN READ ONLY; SELECT to_regclass('public.breakfast_drink_tasks') IS NOT NULL; COMMIT;")" = f
+              for unit in accounting-backend accounting-frontend accounting-operations-outbox pos-backend pos-frontend pos-sync-worker hiddenoasis-inventory-backend operations-backend; do
+                test "$(systemctl is-active "$unit")" = active
+              done
+              for file in /etc/hiddenoasis/accounting-breakfast.env /etc/hiddenoasis/pos-breakfast.env; do
+                test -f "$file" && test ! -L "$file"
+                test "$(stat -c '%u:%a' "$file")" = 0:600
+                ! grep -Eq '^(ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED|ACCOUNTING_BREAKFAST_POS_CATALOG_URL|POS_BREAKFAST_PRESELECTION_ENABLED|POS_BREAKFAST_DRINK_STATION)=' "$file"
+              done
+              for sha in 125ee62278784dc4174a60a7edacf22b0c406d2c 564c215603d07d5db85abcf4635ef695d91676b1; do
+                root="/opt/accounting-releases/$sha"
+                test -d "$root" && test ! -L "$root"
+                grep -Fx 'alembic_head=0020_breakfast_preselection' "$root/.release-manifest" >/dev/null
+              done
+              for url in http://127.0.0.1:8000/healthz http://127.0.0.1:8100/healthz http://127.0.0.1:8100/readyz http://127.0.0.1:8300/api/v1/ready http://127.0.0.1:8200/api/readyz https://staff.hiddenoasis.app/login; do
+                test "$(curl --silent --show-error --max-time 15 --output /dev/null --write-out '%{http_code}' "$url")" = 200
+              done
+              echo 'CURRENT_OLD_RUNTIME_SCHEMA_FLAGS_AND_HEALTH_VERIFIED=true'
+            }
+            runtime_guard
+            /usr/bin/python3 - <<'PY'
+            import os, re, stat, subprocess
+            from pathlib import Path
+            backup=Path('/var/backups/hiddenoasis/accounting')
+            dev=backup.stat().st_dev
+            v=os.statvfs(backup)
+            print('FREE_BYTES='+str(v.f_bavail*v.f_frsize),flush=True)
+            candidates=[]
+            # Exact package-cache locations from previous protected census.
+            for label,path in (
+                ('root-npm','/root/.npm/_cacache'),
+                ('root-pip','/root/.cache/pip'),
+                ('root-corepack','/root/.cache/node/corepack'),
+                ('root-yarn','/root/.cache/yarn'),
+                ('apt-downloads','/var/cache/apt/archives'),
+                ('app-user-pip','/home/hiddenoasis/.cache/pip'),
+                ('app-user-npm','/home/hiddenoasis/.npm/_cacache'),
+            ):
+                candidates.append((label,Path(path),'PACKAGE_CACHE_REVIEW_ONLY'))
+            # Exact known deployed locations. These are protected current
+            # builds, measured solely to assess scale, not cleanup candidates.
+            app_roots={
+                'accounting-live':Path('/opt/accounting-current/frontend'),
+                'accounting-rollback':Path('/opt/accounting-releases/125ee62278784dc4174a60a7edacf22b0c406d2c/frontend'),
+                'accounting-prepared':Path('/opt/accounting-releases/564c215603d07d5db85abcf4635ef695d91676b1/frontend'),
+                'pos-live':Path('/opt/pos-cloud-online/frontend'),
+                'inventory-live':Path('/opt/inventory-procurement-online/frontend'),
+                'operations-live':Path('/opt/operations-command-center/current/frontend'),
+                'staff-live':Path('/opt/hiddenoasis/staff-payroll/current/apps/web'),
+            }
+            for label,path in app_roots.items():
+                for kind,suffix in (
+                    ('next-build-cache','.next/cache'),
+                    ('vite-build-cache','node_modules/.vite'),
+                    ('package-build-cache','node_modules/.cache'),
+                ):
+                    candidates.append((label+'-'+kind,path/suffix,'PROTECTED_RELEASE_EXCLUDED'))
+            # Prior wrapper source uses these exact mktemp directory patterns.
+            # The wrapper stores helper source inside them: measure ONLY the
+            # exact generated cache suffixes, never helper/source/whole trees.
+            prefixes=('hiddenoasis-coordinated-active-guard.','accounting-breakfast-exact.','pos-exact-entitlement.')
+            staging_count=0
+            for entry in Path('/tmp').iterdir():
+                if not entry.name.startswith(prefixes):continue
+                if not re.fullmatch(r'(hiddenoasis-coordinated-active-guard|accounting-breakfast-exact|pos-exact-entitlement)\.[A-Za-z0-9]{8}',entry.name):continue
+                if not entry.is_dir() or entry.is_symlink():continue
+                staging_count+=1
+                for suffix in ('frontend/.next/cache','frontend/node_modules/.cache','frontend/node_modules/.vite'):
+                    candidates.append(('exact-wrapper-temp-'+entry.name+'-'+suffix,entry/suffix,'TEMP_GENERATED_CACHE_REVIEW_ONLY'))
+            print('KNOWN_WRAPPER_TEMP_DIRECTORIES='+str(staging_count),flush=True)
+            # Read only process references, never print PID, process names,
+            # command lines, source content, environment or personal records.
+            refs=[]
+            unreadable=0
+            for proc in Path('/proc').iterdir():
+                if not proc.name.isdigit():continue
+                try:
+                    for fd in [proc/'cwd',*list((proc/'fd').iterdir())]:
+                        try:refs.append(os.readlink(fd).removesuffix(' (deleted)'))
+                        except FileNotFoundError:pass
+                        except PermissionError:unreadable+=1
+                except (FileNotFoundError,ProcessLookupError):pass
+                except PermissionError:unreadable+=1
+            print('UNREADABLE_PROCESS_REFS='+str(unreadable),flush=True)
+            for label,path,status in candidates:
+                try:
+                    if not path.exists():
+                        print('CACHE '+label+' absent status='+status,flush=True)
+                        continue
+                    meta=path.lstat()
+                    if not stat.S_ISDIR(meta.st_mode) or path.is_symlink():
+                        print('CACHE '+label+' not_regular_directory status='+status,flush=True)
+                        continue
+                    real=path.resolve(strict=True)
+                    # For current release symlinks, resolved path may differ;
+                    # only measurement of the exact generated cache is made.
+                    real_s=str(real)
+                    count=sum(r==real_s or r.startswith(real_s+'/') for r in refs)
+                    size=int(subprocess.check_output(['du','-x','-s','-B1','--',str(real)],text=True,stderr=subprocess.DEVNULL).split()[0])
+                    print('CACHE '+label+' bytes='+str(size)+' same_fs='+str(meta.st_dev==dev).lower()+' open_references='+str(count)+' status='+status,flush=True)
+                except (OSError,ValueError,subprocess.SubprocessError):
+                    print('CACHE '+label+' measurement_unavailable status='+status,flush=True)
+            print('READ_ONLY_CACHE_CENSUS_COMPLETE=true',flush=True)
+            PY
+            runtime_guard
+            CENSUS
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then bash "$helper"; else sudo -n bash "$helper"; fi
