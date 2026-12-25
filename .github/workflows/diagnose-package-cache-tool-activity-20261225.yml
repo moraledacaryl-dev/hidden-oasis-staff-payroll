@@ -1,0 +1,113 @@
+name: Read-only package tool activity classification
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/diagnose-package-cache-tool-activity-20261225.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - name: Classify package tool guard matches without arguments or secret output
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 8m
+          script: |
+            set -euo pipefail
+            set +x
+            helper="$(mktemp /tmp/package-tool-classification.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'DIAG'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            /usr/bin/python3 - <<'PY'
+            import os,subprocess
+            from pathlib import Path
+            from collections import Counter
+            ROOTS=('/root/.npm/_cacache','/root/.cache/pip')
+            PACKAGES={b'npm',b'npm-cli.js',b'npx-cli.js',b'pip',b'pip3',b'yarn',b'pnpm',b'corepack',b'apt',b'apt-get',b'dpkg'}
+            PREFIXES=('npm','npx','pip','yarn','pnpm','corepack','apt','dpkg')
+            UNITS=('accounting-frontend.service','pos-frontend.service','hiddenoasis-inventory-frontend.service','operations-frontend.service','hiddenoasis-staff-web.service','staff-frontend.service','hiddenoasis-staff-frontend.service')
+            runtime={}
+            for unit in UNITS:
+                result=subprocess.run(['systemctl','show','--property=MainPID','--value',unit],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,check=False)
+                pid=result.stdout.strip()
+                if result.returncode==0 and pid.isdigit() and int(pid)>0 and subprocess.run(['systemctl','is-active','--quiet',unit]).returncode==0:
+                    runtime[pid]=unit
+            def within(value):
+                value=value.removesuffix(' (deleted)')
+                return any(value==root or value.startswith(root+'/') for root in ROOTS)
+            def refs(proc):
+                count=0
+                for fd in [proc/'cwd',*list((proc/'fd').iterdir())]:
+                    try:value=os.readlink(fd)
+                    except FileNotFoundError:continue
+                    if within(value):count+=1
+                return count
+            totals=Counter();units=Counter();matched=0;reference_count=0
+            for proc in Path('/proc').iterdir():
+                if not proc.name.isdigit():continue
+                try:
+                    full=(proc/'comm').read_text().strip().lower()
+                    name=full.split()[0] if full else ''
+                    args=(proc/'cmdline').read_bytes().split(b'\0')[:5]
+                    names={os.path.basename(arg).lower() for arg in args[:3]}
+                    ismatch=name.startswith(PREFIXES) or bool(names.intersection(PACKAGES)) or (b'-m' in args and b'pip' in args)
+                    active_refs=refs(proc);reference_count+=active_refs
+                    if not ismatch:continue
+                    matched+=1
+                    if active_refs:totals['MATCHED_TOOL_TOUCHES_CACHE']+=1
+                    tokens=[v for v in args if v]
+                    title=tokens[0].strip().lower() if tokens else b''
+                    npm_start_title=title in {b'npm start',b'npm run start',b'npm run-script start'}
+                    npm_start_argv=(len(tokens)>=2 and os.path.basename(tokens[0]).lower()==b'npm' and tokens[1:] in [[b'start'],[b'run',b'start'],[b'run-script',b'start']])
+                    npm_start_node=(len(tokens)>=3 and os.path.basename(tokens[0]).lower() in {b'node',b'nodejs'} and os.path.basename(tokens[1]).lower()==b'npm-cli.js' and tokens[2:] in [[b'start'],[b'run',b'start'],[b'run-script',b'start']])
+                    # An exact known frontend unit MainPID and matching cgroup are required;
+                    # no arbitrary process titles are accepted as proof.
+                    unit=runtime.get(proc.name)
+                    membership=bool(unit and any(row.rsplit(':',1)[-1].endswith('/'+unit) for row in (proc/'cgroup').read_text().splitlines()))
+                    if (npm_start_title or npm_start_argv or npm_start_node) and membership and not active_refs:
+                        totals['KNOWN_PRODUCTION_NPM_START_NO_CACHE_REFERENCE']+=1
+                        units[unit]+=1
+                    elif name.startswith(('pip','apt','dpkg')) or (b'-m' in args and b'pip' in args):
+                        totals['PACKAGE_INSTALLER_OR_SYSTEM_PACKAGE_TOOL']+=1
+                    elif name.startswith(('npm','npx','yarn','pnpm','corepack')) and any(v in {b'install',b'ci',b'build',b'cache',b'update',b'add',b'fetch',b'pack'} for v in tokens):
+                        totals['PACKAGE_INSTALL_BUILD_DOWNLOAD']+=1
+                    else:
+                        totals['UNKNOWN_OR_UNCERTIFIED_PACKAGE_ACTION']+=1
+                except (FileNotFoundError,ProcessLookupError):continue
+                except PermissionError:
+                    totals['UNINSPECTABLE_PROCESS']+=1
+            print('PACKAGE_GUARD_MATCHED_PROCESSES='+str(matched))
+            print('ALL_PROCESS_CACHE_CWD_OR_FD_REFERENCE_COUNT='+str(reference_count))
+            for category in ('KNOWN_PRODUCTION_NPM_START_NO_CACHE_REFERENCE','PACKAGE_INSTALLER_OR_SYSTEM_PACKAGE_TOOL','PACKAGE_INSTALL_BUILD_DOWNLOAD','UNKNOWN_OR_UNCERTIFIED_PACKAGE_ACTION','MATCHED_TOOL_TOUCHES_CACHE','UNINSPECTABLE_PROCESS'):
+                print(category+'='+str(totals[category]))
+            for unit,count in sorted(units.items()):print('KNOWN_RUNTIME_UNIT='+unit+' count='+str(count))
+            v=os.statvfs('/var/backups/hiddenoasis/accounting')
+            print('BACKUP_FS_AVAILABLE_BYTES='+str(v.f_bavail*v.f_frsize))
+            print('READONLY_PROCESS_CLASSIFICATION_COMPLETE=true')
+            PY
+            DIAG
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then bash "$helper"; else sudo -n bash "$helper"; fi
