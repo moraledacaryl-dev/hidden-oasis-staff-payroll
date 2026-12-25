@@ -161,7 +161,7 @@ jobs:
                 newest=sorted(entries,key=lambda p:p.stat().st_mtime,reverse=True)
                 # Staff source defaults to current plus newest two; keep at
                 # least three also for other apps pending rollback review.
-                latest_noncurrent=[p for p in newest if p!=active][:2]
+                latest_noncurrent=[p for p in newest if p!=active and p.name not in keep[app]][:2]
                 linked=set()
                 for base in (root.parent,root):
                     for l in base.iterdir():
