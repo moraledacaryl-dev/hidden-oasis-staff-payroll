@@ -1,0 +1,817 @@
+name: Verified sequential overnight breakfast code release after storage recovery
+
+# Definition only, inert until a separately reviewed exact request is added.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/coordinated-overnight-breakfast-storage-recovery-20261225.json'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - name: Verify separate request and exact current quality gates
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+          ACCOUNTING_OLD: 1cc26ae3e6dd1d75faea8b8bbd08d27f70b1a639
+          ACCOUNTING_CANDIDATE: b389fa1e26d284eacbffc00a7ae58ecc341fec4a
+          ACCOUNTING_SHA: 564c215603d07d5db85abcf4635ef695d91676b1
+          POS_CANDIDATE: 1a9051d4566db5c7acf8df583c0a7099a64023f2
+          ACCOUNTING_TREE: a5880a7c46e13ad21d2c78e2685dbe1fd85fd10d
+          POS_OLD: 2ff4a6bbb46f034589da78b447b3ac2b20617fdc
+          INVENTORY_SHA: 2981f7f73160302638201df3f7574c234989f5aa
+          INVENTORY_MAIN_SHA: 63a341a4413e48c8a2c7d5fb147820dd04204aa8
+          INVENTORY_MAIN_TREE: 2346263c60e0f85d05fc816e49ff2399f1c79a95
+          OPERATIONS_LIVE_SHA: a703196f7d2e920f25e24a414f82ad0ef9290444
+          OPERATIONS_MAIN_SHA: b21ea49452ee9976dab30e0d1ad7e0cfc704785f
+          POS_SHA: 75ada2b4304dcced74b7b35fdad3727c3e2384f7
+          POS_TREE: dc79efd3b1aacdf0a642462e31a2a1a9c7430853
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor a060809d7ca4b7008c2cfe81053535f5b5916454 "$BEFORE_SHA"
+          request=".github/deploy-requests/coordinated-overnight-breakfast-storage-recovery-20261225.json"
+          test "$(git diff --name-only "$BEFORE_SHA" "$RUN_SHA")" = "$request"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" -- "$request" | grep -Fx "$request" >/dev/null
+          test "$(jq -er .target "$request")" = coordinated-overnight-breakfast-code-production
+          test "$(jq -er .staff_review_base "$request")" = a060809d7ca4b7008c2cfe81053535f5b5916454
+          test "$(jq -er .accounting_sha "$request")" = "$ACCOUNTING_SHA"
+          test "$(jq -er .previous_accounting_sha "$request")" = "$ACCOUNTING_OLD"
+          test "$(jq -er .accounting_reviewed_candidate "$request")" = "$ACCOUNTING_CANDIDATE"
+          test "$(jq -er .pos_reviewed_candidate "$request")" = "$POS_CANDIDATE"
+          test "$(jq -er .accounting_tree "$request")" = "$ACCOUNTING_TREE"
+          test "$(jq -er .previous_pos_sha "$request")" = "$POS_OLD"
+          test "$(jq -er .inventory_sha "$request")" = "$INVENTORY_SHA"
+          test "$(jq -er .inventory_main_sha "$request")" = "$INVENTORY_MAIN_SHA"
+          test "$(jq -er .inventory_main_tree "$request")" = "$INVENTORY_MAIN_TREE"
+          jq -e '.deploy_inventory_main == false' "$request" >/dev/null
+          test "$(gh api "repos/moraledacaryl-dev/inventory-procurement/git/commits/$INVENTORY_MAIN_SHA" --jq .tree.sha)" = "$INVENTORY_MAIN_TREE"
+          test "$(jq -er .operations_live_sha "$request")" = "$OPERATIONS_LIVE_SHA"
+          test "$(jq -er .operations_main_sha "$request")" = "$OPERATIONS_MAIN_SHA"
+          test "$(jq -er .pos_sha "$request")" = "$POS_SHA"
+          test "$(jq -er .pos_tree "$request")" = "$POS_TREE"
+          test "$(jq -er .previous_pos_schema_revision "$request")" = 0016_breakfast_reservation
+          test "$(jq -er .pos_schema_revision "$request")" = 0017_breakfast_drink_task
+          test "$(jq -er .previous_accounting_schema_revision "$request")" = 0019_breakfast_entitlement
+          test "$(jq -er .accounting_schema_revision "$request")" = 0020_breakfast_preselection
+          jq -e '.owner_approved_release == true and .default_disabled_preselection_code_only == true and .require_zero_new_plan_and_drink_rows == true and .preserve_existing_breakfast_entitlement == true and .require_zero_pos_consumption_baseline == true and .create_grants == false and .classify_items == false and .preserve_existing_active_bridge == true and .preserve_existing_two_grants == true and .financial_data_changes_authorized == false and .provision_scoped_config_authorized == false and .enable_reference_only_publisher == false and .enable_auto_deductions == false and .preserve_existing_pos_transport == true and .enable_breakfast_preselection == false' "$request" >/dev/null
+          for sha in "$ACCOUNTING_SHA" "$ACCOUNTING_CANDIDATE"; do
+            test "$(gh api "repos/moraledacaryl-dev/accounting-program-online/git/commits/$sha" --jq .tree.sha)" = "$ACCOUNTING_TREE"
+          done
+          for sha in "$POS_SHA" "$POS_CANDIDATE"; do
+            test "$(gh api "repos/moraledacaryl-dev/pos-cloud-online/git/commits/$sha" --jq .tree.sha)" = "$POS_TREE"
+          done
+          verify_runs() {
+            local repo="$1" sha="$2" event="$3"; shift 3
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            if [[ "$event" == push ]]; then test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$sha"; fi
+            local runs name
+            runs="$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=$event&per_page=100")"
+            for name in "$@"; do
+              jq -e --arg name "$name" --arg sha "$sha" --arg event "$event" '
+                [.workflow_runs[] | select(.name==$name and .head_sha==$sha and .event==$event and ($event!="push" or .head_branch=="main"))]
+                | sort_by((.run_started_at // .created_at),.id,(.run_attempt//1)) | last
+                | .status=="completed" and .conclusion=="success"
+              ' <<<"$runs" >/dev/null
+              echo "QUALITY GATE PASS: $repo $name $event"
+            done
+          }
+          verify_runs moraledacaryl-dev/pos-cloud-online "$POS_CANDIDATE" pull_request 'CI' 'Production-equivalent CI' 'Container parity CI' 'Role matrix recertification' 'Pass 16 isolated staging runtime' 'Pass 16 isolated synthetic restore' 'Pass 16 Accounting HTTP outage and replay' 'Pass 16 Inventory HTTP outage and replay' 'POS employee training'
+          verify_runs moraledacaryl-dev/accounting-program-online "$ACCOUNTING_CANDIDATE" pull_request 'CI' 'UI Visual Audit' 'Pass 71 DR Contract'
+          verify_runs moraledacaryl-dev/accounting-program-online "$ACCOUNTING_SHA" push 'CI' 'Pass 71 DR Contract'
+          verify_runs moraledacaryl-dev/inventory-procurement "$INVENTORY_MAIN_SHA" push 'CI' 'Browser Acceptance' 'Resilience Assurance' 'Deployment Validation' 'Native Deployment Validation' 'Visual Certification'
+          verify_runs moraledacaryl-dev/operations-command-center "$OPERATIONS_MAIN_SHA" push 'Verify' 'Security Audit'
+          verify_runs moraledacaryl-dev/pos-cloud-online "$POS_SHA" push 'CI' 'Production-equivalent CI' 'Container parity CI' 'Role matrix recertification' 'Pass 16 isolated staging runtime' 'Pass 16 isolated synthetic restore' 'Pass 16 Accounting HTTP outage and replay' 'Pass 16 Inventory HTTP outage and replay'
+          # Recovery is a separately certified one-file prior-runtime tree, never the new feature runtime.
+          test "$(jq -er .pos_rollback_compatibility_sha "$request")" = fecc355b1790c5d35ee90b0a74291fd514ce603c
+          test "$(jq -er .pos_rollback_compatibility_tree "$request")" = 113aa590f4890c578972b0cbf437c631f7300579
+          test "$(jq -er .pos_rollback_postgres_certification_run "$request")" = 51728001158
+          test "$(gh api repos/moraledacaryl-dev/pos-cloud-online/git/commits/fecc355b1790c5d35ee90b0a74291fd514ce603c --jq .tree.sha)" = 113aa590f4890c578972b0cbf437c631f7300579
+          gh api repos/moraledacaryl-dev/pos-cloud-online/actions/runs/51728001158 | jq -e '.name=="Old POS overnight breakfast additive migration compatibility" and .head_sha=="cfadfe156610533adf978ee7aede6425645ead19" and .event=="push" and .head_branch=="review/pos-old-runtime-night-before-pg-cert-20261225" and .status=="completed" and .conclusion=="success"' >/dev/null
+
+          test "$(jq -er .accounting_rollback_compatibility_sha "$request")" = 125ee62278784dc4174a60a7edacf22b0c406d2c
+          test "$(jq -er .accounting_rollback_compatibility_tree "$request")" = c6fde1013f329d0716288467ecd151e5a81831de
+          test "$(jq -er .accounting_rollback_postgres_certification_run "$request")" = 51727994656
+          test "$(gh api repos/moraledacaryl-dev/accounting-program-online/git/commits/125ee62278784dc4174a60a7edacf22b0c406d2c --jq .tree.sha)" = c6fde1013f329d0716288467ecd151e5a81831de
+          gh api repos/moraledacaryl-dev/accounting-program-online/actions/runs/51727994656 | jq -e '.name=="Old Accounting overnight breakfast additive migration compatibility" and .head_sha=="fcc65b233d3de5526ff30e6dd98349e9b7ba600c" and .event=="push" and .head_branch=="review/accounting-old-runtime-night-before-pg-cert-20261225" and .status=="completed" and .conclusion=="success"' >/dev/null
+
+  deploy-sequential:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 240
+    steps:
+      - name: Require protected production connection
+        shell: bash
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$SERVER_HOST" && test -n "$SERVER_USER" && test -n "$SERVER_SSH_KEY"
+      - name: Sequential canonical Accounting then POS release, with current bridge invariants and code-only defaults
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        env:
+          POS_SHA: 75ada2b4304dcced74b7b35fdad3727c3e2384f7
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          envs: POS_SHA
+          command_timeout: 230m
+          script: |
+            set -euo pipefail
+            helper="$(mktemp /tmp/hiddenoasis-coordinated-guest-fees.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'RELEASE'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            POS_SHA="$1"
+            [[ "$POS_SHA" == 75ada2b4304dcced74b7b35fdad3727c3e2384f7 ]]
+            ACCT=/opt/accounting-program-online
+            INV=/opt/inventory-procurement-online
+            OPS=/root/repos/operations-command-center
+            POS=/opt/pos-cloud-online
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            for app in "$ACCT" "$INV" "$OPS" "$POS"; do
+              test -d "$app/.git"
+              git -C "$app" fetch --no-tags origin main
+            done
+            test "$(git -C "$ACCT" rev-parse origin/main)" = 564c215603d07d5db85abcf4635ef695d91676b1
+            test "$(git -C "$POS" rev-parse origin/main)" = "$POS_SHA"
+            test "$(git -C "$POS" rev-parse "$POS_SHA^{tree}")" = dc79efd3b1aacdf0a642462e31a2a1a9c7430853
+            test "$(git -C "$OPS" rev-parse origin/main)" = b21ea49452ee9976dab30e0d1ad7e0cfc704785f
+            work="$(mktemp -d /tmp/hiddenoasis-coordinated-active-guard.XXXXXXXX)"
+            trap 'rm -rf "$work"' EXIT
+            for file in provision_scoped_integrations.py provision_stock_request_bridge.py activate_stock_request_connection.py; do
+              git -C "$OPS" show "b21ea49452ee9976dab30e0d1ad7e0cfc704785f:scripts/$file" > "$work/$file"
+              chmod 0600 "$work/$file"
+              test "$(git -C "$OPS" hash-object "$work/$file")" = "$(git -C "$OPS" rev-parse "b21ea49452ee9976dab30e0d1ad7e0cfc704785f:scripts/$file")"
+            done
+            cat > "$work/native-accounting.sh" <<'NATIVE'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            ACCOUNTING_SHA="$1"
+            test "$ACCOUNTING_SHA" = "564c215603d07d5db85abcf4635ef695d91676b1"
+            ACCT=/opt/accounting-program-online
+            if [[ "${2:-deploy}" == deploy ]]; then
+              test "$(readlink -f /opt/accounting-current)" = "/opt/accounting-releases/1cc26ae3e6dd1d75faea8b8bbd08d27f70b1a639"
+            fi
+            work="$(mktemp -d /tmp/accounting-breakfast-exact.XXXXXXXX)"
+            trap 'rm -rf "$work"' EXIT
+            # Canonical Accounting native prepare/activate, preserving existing lock, disk, primary, backup and immutable manifest checks.
+            install -d -m 0700 /run/hiddenoasis-accounting-release
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            export ACCOUNTING_RELEASE_LOCK_HELD=1
+            test "$(git -C "$ACCT" rev-parse origin/main)" = "$ACCOUNTING_SHA"
+            BACKUPS=/var/backups/hiddenoasis/accounting
+            mkdir -p "$BACKUPS"
+            FREE_BYTES="$(df -B1 --output=avail "$BACKUPS" | tail -n 1 | tr -d ' ')"
+            test "$FREE_BYTES" -ge 4294967296
+            pg_isready -h 127.0.0.1 -p 5432
+            test "$(sudo -u postgres psql -d postgres -Atqc 'SELECT pg_is_in_recovery()')" = f
+            COMPAT=125ee62278784dc4174a60a7edacf22b0c406d2c
+            OLD=1cc26ae3e6dd1d75faea8b8bbd08d27f70b1a639
+            MIGRATION=backend/alembic/versions/0020_breakfast_preselection.py
+            git -C "$ACCT" fetch --no-tags origin refs/heads/review/accounting-old-runtime-night-before-recovery-20261225
+            test "$(git -C "$ACCT" rev-parse FETCH_HEAD)" = "$COMPAT"
+            test "$(git -C "$ACCT" rev-parse "$COMPAT^{tree}")" = c6fde1013f329d0716288467ecd151e5a81831de
+            test "$(git -C "$ACCT" rev-parse "$COMPAT^1")" = "$OLD"
+            test "$(git -C "$ACCT" diff --name-status "$OLD" "$COMPAT")" = "$(printf 'A\t%s' "$MIGRATION")"
+            test "$(git -C "$ACCT" rev-parse "$COMPAT:$MIGRATION")" = "$(git -C "$ACCT" rev-parse "$ACCOUNTING_SHA:$MIGRATION")"
+            git -C "$ACCT" merge-base --is-ancestor "$COMPAT" "$ACCOUNTING_SHA"
+            REL="/opt/accounting-releases/$ACCOUNTING_SHA"
+            REC="/opt/accounting-releases/$COMPAT"
+            verify_accounting_backup() {
+              local min_epoch="$1" meta dump archive
+              for meta in "$BACKUPS"/accounting-*.meta; do
+                test -f "$meta" && test ! -L "$meta" || continue
+                test "$(stat -c %Y "$meta")" -ge "$min_epoch" || continue
+                grep -Fx "release_sha=$ACCOUNTING_SHA" "$meta" >/dev/null || continue
+                grep -Fx 'alembic_revision=0019_breakfast_entitlement' "$meta" >/dev/null || continue
+                grep -Fx 'database=hiddenoasis_erp_live' "$meta" >/dev/null || continue
+                dump="${meta%.meta}.dump"
+                test -f "$dump" && test ! -L "$dump"
+                test "$(sha256sum "$dump" | awk '{print $1}')" = "$(sed -n 's/^sha256=//p' "$meta")"
+                pg_restore --list "$dump" >/dev/null
+                archive="$(sed -n 's/^uploads_archive=//p' "$meta")"
+                [[ "$archive" =~ ^accounting-[0-9]{8}T[0-9]{6}Z\.uploads\.tar\.gz$ ]]
+                test -f "$BACKUPS/$archive" && test ! -L "$BACKUPS/$archive"
+                test "$(sha256sum "$BACKUPS/$archive" | awk '{print $1}')" = "$(sed -n 's/^uploads_sha256=//p' "$meta")"
+                tar -tzf "$BACKUPS/$archive" >/dev/null
+                return 0
+              done
+              return 1
+            }
+            if [[ "${2:-deploy}" == recover ]]; then
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0020_breakfast_preselection
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc 'BEGIN READ ONLY; SELECT count(*) FROM breakfast_plan_slots; COMMIT;')" = 0
+              verify_accounting_backup 0
+              test -f "$REC/.release-manifest"
+              grep -Fx 'alembic_head=0020_breakfast_preselection' "$REC/.release-manifest" >/dev/null
+              bash /opt/accounting-current/scripts/release/rollback-release.sh "$COMPAT"
+              test "$(readlink -f /opt/accounting-current)" = "$REC"
+              curl -fsS http://127.0.0.1:8000/healthz >/dev/null
+              curl -fLsS --max-time 25 https://accounting.hiddenoasis.app/login -o /dev/null
+              echo 'ACCOUNTING_COMPATIBILITY_RUNTIME_RESTORED=true'
+              exit 0
+            fi
+            test "${2:-deploy}" = deploy
+            git -C "$ACCT" show "$ACCOUNTING_SHA:scripts/release/prepare-release.sh" > "$work/prepare-accounting-release.sh"
+            chmod 0700 "$work/prepare-accounting-release.sh"
+            for sha in "$COMPAT" "$ACCOUNTING_SHA"; do
+              target="/opt/accounting-releases/$sha"
+              if [[ -e "$target" || -L "$target" ]]; then
+                test -d "$target" && test ! -L "$target"
+                bash "$target/scripts/release/verify-release.sh" "$sha"
+              else
+                SOURCE_ROOT="$ACCT" bash "$work/prepare-accounting-release.sh" "$sha"
+              fi
+              grep -Fx 'alembic_head=0020_breakfast_preselection' "$target/.release-manifest" >/dev/null
+            done
+            grep -Fx 'alembic_head=0019_breakfast_entitlement' /opt/accounting-current/.release-manifest >/dev/null
+            start="$(date +%s)"
+            bash "$REL/scripts/release/activate-release.sh" "$ACCOUNTING_SHA"
+            test "$(readlink -f /opt/accounting-current)" = "$REL"
+            verify_accounting_backup "$start"
+            echo 'ACCOUNTING_PREMIGRATION_BACKUP_VERIFIED=true'
+            curl -fsS http://127.0.0.1:8000/healthz >/dev/null
+            curl -fLsS --max-time 25 https://accounting.hiddenoasis.app/login -o /dev/null
+            NATIVE
+            chmod 0700 "$work/native-accounting.sh"
+            cat > "$work/native-pos.sh" <<'NATIVE'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            POS_SHA="$1"
+            test "$POS_SHA" = "75ada2b4304dcced74b7b35fdad3727c3e2384f7"
+            APP_DIR=/opt/pos-cloud-online
+            # Exclude concurrent native Accounting activation/backup while POS depends on its exact release.
+            test -d /run/hiddenoasis-accounting-release
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            test "$(readlink -f /opt/accounting-current)" = "/opt/accounting-releases/564c215603d07d5db85abcf4635ef695d91676b1"
+            test "$(git -C "$APP_DIR" rev-parse HEAD)" = 2ff4a6bbb46f034589da78b447b3ac2b20617fdc
+            test -z "$(git -C "$APP_DIR" status --porcelain)"
+            test "$(git -C "$APP_DIR" rev-parse origin/main)" = "$POS_SHA"
+            test "$(git -C "$APP_DIR" rev-parse "$POS_SHA^{tree}")" = dc79efd3b1aacdf0a642462e31a2a1a9c7430853
+            workdir="$(mktemp -d /tmp/pos-exact-entitlement.XXXXXXXX)"
+            trap 'rm -rf "$workdir"' EXIT
+            for path in scripts/deploy-release.sh scripts/production-certify.sh scripts/deploy-target-gate.py; do
+              git -C "$APP_DIR" show "$POS_SHA:$path" > "$workdir/$(basename "$path")"
+              test "$(git -C "$APP_DIR" hash-object "$workdir/$(basename "$path")")" = "$(git -C "$APP_DIR" rev-parse "$POS_SHA:$path")"
+            done
+            chmod 0700 "$workdir"/*
+            COMPAT=fecc355b1790c5d35ee90b0a74291fd514ce603c
+            OLD=2ff4a6bbb46f034589da78b447b3ac2b20617fdc
+            MIGRATION=backend/alembic/versions/0017_breakfast_drink_task.py
+            git -C "$APP_DIR" fetch --no-tags origin refs/heads/review/pos-old-runtime-night-before-recovery-20261225
+            test "$(git -C "$APP_DIR" rev-parse FETCH_HEAD)" = "$COMPAT"
+            test "$(git -C "$APP_DIR" rev-parse "$COMPAT^{tree}")" = 113aa590f4890c578972b0cbf437c631f7300579
+            test "$(git -C "$APP_DIR" rev-parse "$COMPAT^1")" = "$OLD"
+            test "$(git -C "$APP_DIR" diff --name-status "$OLD" "$COMPAT")" = "$(printf 'A\t%s' "$MIGRATION")"
+            test "$(git -C "$APP_DIR" rev-parse "$COMPAT:$MIGRATION")" = "$(git -C "$APP_DIR" rev-parse "$POS_SHA:$MIGRATION")"
+            evidence="/var/lib/hiddenoasis-pos/deploy-evidence/$POS_SHA.txt"
+            if [[ "${2:-deploy}" == recover ]]; then
+              # This entry is invoked only after the Python read-only failed-release guards.
+              # Recheck exact old source, failed rollback evidence, backup, schema, and absence of key.
+              test -f "$evidence" && test ! -L "$evidence"
+              grep -Fx 'result=failed' "$evidence" >/dev/null
+              grep -Fx "requested_commit=$POS_SHA" "$evidence" >/dev/null
+              grep -Fx "restored_code_commit=$OLD" "$evidence" >/dev/null
+              grep -Fx 'restored_service_ready=false' "$evidence" >/dev/null
+              test "$(systemctl show pos-backup.service --property=Result --value)" = success
+              test -f /etc/hiddenoasis/pos-breakfast.env && test ! -L /etc/hiddenoasis/pos-breakfast.env
+              test "$(stat -c %a /etc/hiddenoasis/pos-breakfast.env)" = 600
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0017_breakfast_drink_task
+              # Native rollback may have failed to build prior assets. Rebuild explicitly from
+              # exact prior runtime plus reviewed migration, before attempting a service restart.
+              # No database restore/downgrade, new feature code or config/unit installation.
+              systemctl stop pos-frontend pos-sync-worker pos-backend
+              (umask 022; git -C "$APP_DIR" switch --detach "$COMPAT")
+              test "$(git -C "$APP_DIR" rev-parse HEAD)" = "$COMPAT"
+              test -z "$(git -C "$APP_DIR" status --porcelain)"
+              (umask 022; cd "$APP_DIR/backend"; .venv/bin/python -m pip install -r requirements.lock)
+              (umask 022; cd "$APP_DIR/frontend"; npm ci; npm run build)
+              install -d -o hiddenoasis -g hiddenoasis -m 0750 "$APP_DIR/frontend/.next/cache"
+              sed -n '/^# BEGIN APP_ARTIFACT_PERMISSION_HELPERS/,/^# END APP_ARTIFACT_PERMISSION_HELPERS/p' "$workdir/deploy-release.sh" > "$workdir/runtime-permissions.sh"
+              test -s "$workdir/runtime-permissions.sh"
+              source "$workdir/runtime-permissions.sh"
+              verify_runtime_readability
+              sudo -n -u hiddenoasis test -r "$APP_DIR/$MIGRATION"
+              for unit in pos-backend.service pos-sync-worker.service pos-frontend.service; do
+                cmp -s "$APP_DIR/deploy/systemd/$unit" "/etc/systemd/system/$unit"
+              done
+              systemctl reset-failed pos-backend pos-sync-worker pos-frontend
+              systemctl restart pos-backend
+              wait_http() {
+                local url="$1" i
+                for ((i=0;i<60;i++)); do curl -fsS --max-time 3 "$url" >/dev/null 2>&1 && return 0; sleep 1; done
+                return 1
+              }
+              wait_http http://127.0.0.1:8100/healthz
+              systemctl restart pos-sync-worker pos-frontend
+              wait_http http://127.0.0.1:3100/login
+              for unit in pos-backend pos-sync-worker pos-frontend; do test "$(systemctl is-active "$unit")" = active; done
+              EXPECTED_COMMIT="$COMPAT" PUBLIC_BASE=https://pos.hiddenoasis.app ALLOW_ACCOUNTING_UNAVAILABLE=false CERTIFICATION_PHASE=postdeploy bash "$workdir/production-certify.sh"
+              echo 'POS_COMPATIBILITY_RUNTIME_RESTORED=true'
+              exit 0
+            fi
+            test "${2:-deploy}" = deploy
+            test ! -e "$evidence" && test ! -L "$evidence"
+            EXPECTED_COMMIT="$POS_SHA" \
+              TARGET_ENVIRONMENT=production \
+              PUBLIC_BASE=https://pos.hiddenoasis.app \
+              ALLOW_ACCOUNTING_UNAVAILABLE=false \
+              CONFIRM_DEPLOY=YES \
+              CERTIFICATION_SCRIPT="$workdir/production-certify.sh" \
+              DEPLOY_TARGET_GATE_SCRIPT="$workdir/deploy-target-gate.py" \
+              bash "$workdir/deploy-release.sh"
+            test "$(git -C "$APP_DIR" rev-parse HEAD)" = "$POS_SHA"
+            evidence="/var/lib/hiddenoasis-pos/deploy-evidence/$POS_SHA.txt"
+            test -r "$evidence"
+            grep -Fx 'result=passed' "$evidence" >/dev/null
+            grep -Fx "deployed_commit=$POS_SHA" "$evidence" >/dev/null
+            grep -Fx 'target_environment=production' "$evidence" >/dev/null
+            grep -Fx 'backup=completed-before-deploy' "$evidence" >/dev/null
+            grep -Fx 'accounting_unavailable_accepted=false' "$evidence" >/dev/null
+            echo "POS_PRODUCTION_BACKUP_VERIFIED sha=$POS_SHA"
+            curl -fsS http://127.0.0.1:8100/healthz >/dev/null
+            curl -fsS http://127.0.0.1:3100/login >/dev/null
+            curl -fLsS --max-time 25 https://pos.hiddenoasis.app/login -o /dev/null
+            NATIVE
+            chmod 0700 "$work/native-pos.sh"
+            cat > "$work/active_guard.py" <<'PYGUARD'
+            #!/usr/bin/env python3
+            """Read-only bridge checks around sequential canonical Accounting and POS installers.
+
+            Not an executable deployment authorization. Run only from reviewed protected Staff
+            workflow after exact main+tree certification. Never run on live from this review copy.
+            """
+            import hashlib
+            from decimal import Decimal, InvalidOperation
+            import hmac
+            import json
+            import os
+            from pathlib import Path
+            import re
+            import stat
+            import subprocess
+            import sys
+
+            from provision_scoped_integrations import read_env, parse_env
+            from provision_stock_request_bridge import APPS, KEY_NAMES, TARGETS, URLS, _state
+            from activate_stock_request_connection import json_request, publisher_active
+
+            REPOS = {
+                'inventory': '/opt/inventory-procurement-online',
+                'operations': '/root/repos/operations-command-center',
+                'accounting': '/opt/accounting-program-online',
+                'pos': '/opt/pos-cloud-online',
+            }
+            ENV_FILES = {
+                'operations': Path('/etc/hiddenoasis/operations.env'),
+                'inventory': Path('/etc/hiddenoasis/inventory-backend.env'),
+                'inventory_frontend': Path('/etc/hiddenoasis/inventory-frontend.env'),
+                'accounting': Path('/etc/hiddenoasis/accounting-backend.env'),
+                'accounting_frontend': Path('/etc/hiddenoasis/accounting-frontend.env'),
+                'pos': Path('/etc/hiddenoasis/pos-backend.env'),
+                'pos_frontend': Path('/etc/hiddenoasis/pos-frontend.env'),
+            }
+            BRIDGE_UNITS = {'operations': 'operations-backend.service', 'inventory': 'hiddenoasis-inventory-backend.service'}
+            FRONT_DESK_NAMES = {'Front Desk Lead', 'Pergie Mejares'}
+            INVENTORY = '2981f7f73160302638201df3f7574c234989f5aa'
+            INVENTORY_TREE = '94987215581d2dddb41bbb707e746043c5d037f0'
+            INVENTORY_MAIN = '63a341a4413e48c8a2c7d5fb147820dd04204aa8'
+            INVENTORY_MAIN_TREE = '2346263c60e0f85d05fc816e49ff2399f1c79a95'
+            ACCOUNTING_TREE = 'a5880a7c46e13ad21d2c78e2685dbe1fd85fd10d'
+            ACCOUNTING = '564c215603d07d5db85abcf4635ef695d91676b1'
+            OLD_ACCOUNTING = '1cc26ae3e6dd1d75faea8b8bbd08d27f70b1a639'
+            OLD_ACCOUNTING_TREE = '87abb2449a2de6fdcd4863d30bc3fc2ee8ae16a6'
+            OPS_LIVE = 'a703196f7d2e920f25e24a414f82ad0ef9290444'
+            OPS_MAIN = 'b21ea49452ee9976dab30e0d1ad7e0cfc704785f'
+            OLD_POS = '2ff4a6bbb46f034589da78b447b3ac2b20617fdc'
+            NEW_POS = '75ada2b4304dcced74b7b35fdad3727c3e2384f7'
+            POS_TREE = 'dc79efd3b1aacdf0a642462e31a2a1a9c7430853'
+            OLD_POS_TREE = '74caee75a548e09497a5ed1338e0d90222912874'
+
+
+            def need(condition):
+                if not condition:
+                    raise RuntimeError('Guard failed')
+
+
+            def read_command(args, timeout=20):
+                return subprocess.run(args, check=True, timeout=timeout, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'}).stdout.strip()
+
+
+            def git(app, *args):
+                return read_command(['git', '-C', REPOS[app], *args]).decode()
+
+
+            def database(sql):
+                # Fixed read-only query; no values/rows printed or passed in arguments except SQL.
+                # The protected wrapper does not change grants, classifications, stock or finance.
+                result = read_command(['sudo', '-u', 'postgres', 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+                                       '-d', 'hiddenoasis_inventory_live', '-Atqc',
+                                       'BEGIN READ ONLY; ' + sql + '; COMMIT;'])
+                return result.decode()
+
+
+            def accounting_database(sql):
+                # Only fixed aggregate, read-only schema checks; never read booking/customer data.
+                result = read_command(['sudo', '-u', 'postgres', 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+                                       '-d', 'hiddenoasis_erp_live', '-Atqc',
+                                       'BEGIN READ ONLY; ' + sql + '; COMMIT;'])
+                return result.decode()
+
+
+            def accounting_entitlement_guard(migrated):
+                need(accounting_database('SELECT version_num FROM alembic_version') == ('0020_breakfast_preselection' if migrated else '0019_breakfast_entitlement'))
+                for table in ('breakfast_allowances', 'breakfast_reservations', 'breakfast_guest_slots'):
+                    need(accounting_database("SELECT to_regclass('public." + table + "') IS NOT NULL") == 't')
+                need(accounting_database("SELECT to_regclass('public.breakfast_plan_slots') IS NOT NULL") == ('t' if migrated else 'f'))
+                if migrated:need(accounting_database('SELECT COUNT(*) FROM public.breakfast_plan_slots') == '0')
+                print('ACCOUNTING_NEW_PLAN_SCHEMA_' + ('EMPTY' if migrated else 'PRECHECK') + '=true', flush=True)
+
+
+            def pos_database(sql):
+                # Fixed, read-only aggregate schema and new-evidence checks; never read existing order details.
+                result = read_command(['sudo', '-u', 'postgres', 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+                                       '-d', 'hiddenoasis_pos_live', '-Atqc',
+                                       'BEGIN READ ONLY; ' + sql + '; COMMIT;'])
+                return result.decode()
+
+
+            def pos_entitlement_guard(migrated):
+                expected = '0017_breakfast_drink_task' if migrated else '0016_breakfast_reservation'
+                need(pos_database('SELECT version_num FROM alembic_version') == expected)
+                columns = " FROM information_schema.columns WHERE table_schema='public' AND table_name='pos_orders' AND column_name IN ('breakfast_reservation_id','breakfast_booking_key')"
+                need(pos_database('SELECT COUNT(*)' + columns + " AND is_nullable='YES'") == '2')
+                need(pos_database("SELECT COUNT(*) FROM pg_indexes WHERE schemaname='public' AND tablename='pos_orders' AND indexname='uq_pos_breakfast_reservation' AND indexdef LIKE 'CREATE UNIQUE INDEX%'") == '1')
+                need(pos_database("SELECT to_regclass('public.breakfast_drink_tasks') IS NOT NULL") == ('t' if migrated else 'f'))
+                if migrated:need(pos_database('SELECT COUNT(*) FROM public.breakfast_drink_tasks') == '0')
+                print('POS_NEW_DRINK_SCHEMA_' + ('EMPTY' if migrated else 'PRECHECK') + '=true', flush=True)
+
+
+            def grant_state():
+                data = json.loads(database('''SELECT json_build_object(
+                  'grants', COALESCE((SELECT json_agg(row_to_json(g) ORDER BY g.id) FROM operations_stock_request_grants g), '[]'::json),
+                  'locations', COALESCE((SELECT json_agg(json_build_object('id',l.id,'name',l.name) ORDER BY l.id) FROM locations l WHERE l.is_active), '[]'::json))'''))
+                rows, locations = data['grants'], data['locations']
+                need(len(rows) == 2 and len(locations) == 1 and locations[0]['name'] == 'Hidden Oasis')
+                need({r['display_name'] for r in rows} == FRONT_DESK_NAMES)
+                need(len({r['operations_user_id'] for r in rows}) == 2)
+                need(all(r['enabled'] is True and type(r['revision']) is int and r['revision'] == 1
+                         and r['department_name'] == 'Front Desk' and r['location_id'] == locations[0]['id'] for r in rows))
+                return data
+
+
+            def runtime_values(unit, keys):
+                pid = read_command(['systemctl', 'show', '--property', 'MainPID', '--value', unit]).decode()
+                need(re.fullmatch(r'[1-9][0-9]*', pid))
+                raw = Path(f'/proc/{pid}/environ').read_bytes()
+                vals = {}
+                for entry in raw.split(b'\0'):
+                    key, sep, value = entry.partition(b'=')
+                    if sep and key in {k.encode() for k in keys}:
+                        key = key.decode('utf-8', errors='strict')
+                        need(key not in vals)
+                        vals[key] = value.decode('utf-8', errors='strict')
+                return vals
+
+
+            def env_state(check_runtime=True):
+                snaps = {app: read_env(path, 0) for app, path in ENV_FILES.items()}
+                scoped = {'accounting_breakfast':Path('/etc/hiddenoasis/accounting-breakfast.env'),
+                          'pos_breakfast':Path('/etc/hiddenoasis/pos-breakfast.env')}
+                for label,path in scoped.items():
+                    need(path.is_file() and not path.is_symlink())
+                    snaps[label]=read_env(path,0)
+                    need(stat.S_IMODE(snaps[label][1].st_mode)==0o600 and snaps[label][1].st_uid==0)
+                vals = {app: parse_env(snap[0]) for app, snap in snaps.items()}
+                need(_state({app: vals[app] for app in APPS}) is True)
+                need(not (vals['inventory'].get('OWNER_EMAIL') and vals['inventory'].get('OWNER_PASSWORD')))
+                key='ACCOUNTING_POS_BREAKFAST_KEY'
+                old_url='ACCOUNTING_POS_BREAKFAST_URL'
+                flags={'ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED','ACCOUNTING_BREAKFAST_POS_CATALOG_URL','POS_BREAKFAST_PRESELECTION_ENABLED','POS_BREAKFAST_DRINK_STATION'}
+                need(set(vals['accounting_breakfast'])=={key} and set(vals['pos_breakfast'])=={key,old_url})
+                need(len(vals['accounting_breakfast'][key])>=32 and hmac.compare_digest(vals['accounting_breakfast'][key],vals['pos_breakfast'][key]))
+                need(vals['pos_breakfast'][old_url]=='http://127.0.0.1:8000')
+                need(all(not vals[app].get(k) for app in ('accounting','accounting_frontend','pos','pos_frontend') for k in {key,old_url}|flags))
+                for unit,label in (('accounting-backend.service','accounting_breakfast'),('pos-backend.service','pos_breakfast'),('pos-sync-worker.service','pos_breakfast')):
+                    if check_runtime:
+                        actual=runtime_values(unit,{key,old_url}|flags)
+                        need(actual.keys()==vals[label].keys())
+                        need(all(hmac.compare_digest(actual[k],v) for k,v in vals[label].items()))
+                for app, unit in BRIDGE_UNITS.items():
+                    actual = runtime_values(unit, TARGETS)
+                    expected = set(KEY_NAMES) | {URLS[app][0]}
+                    need({k for k in TARGETS if k in actual} == expected)
+                    need(all(hmac.compare_digest(actual[k].encode(), vals[app][k].encode()) for k in expected))
+                return snaps, vals
+
+
+            def pos_transport_state():
+                # This exact POS release uses this generic bridge flag for the catalogue,
+                # recipe integration and sale transport, not a deduction authorization.
+                # Preserve exact flag presence/value privately for both existing services;
+                # never modify or print these values. Missing means the app's default.
+                name = 'INVENTORY_INTEGRATION_ENABLED'
+                state = {unit: runtime_values(unit, {name}) for unit in
+                         ('pos-backend.service', 'pos-sync-worker.service')}
+                allowed = {'true', '1', 'yes', 'on', 'false', '0', 'no', 'off'}
+                need(all(set(values) <= {name} and values.get(name, 'false').strip().lower() in allowed
+                         for values in state.values()))
+                return state
+
+
+            def pos_consumption_guard():
+                # Exact Inventory process_pos_event requires an active POS mapping and
+                # approved, unblocked recipe before writing pos_sale_consumption. Verify
+                # the observed empty baseline in one fixed READ ONLY aggregate query.
+                # The generic POS transport setting is deliberately not treated as this gate.
+                result = json.loads(database("""SELECT json_build_object(
+                  'no_active_mappings', NOT EXISTS(SELECT 1 FROM pos_product_mappings WHERE is_active IS TRUE),
+                  'no_approved_recipes', NOT EXISTS(SELECT 1 FROM recipes WHERE status='approved'),
+                  'no_pos_consumption_or_reversal_docs', NOT EXISTS(SELECT 1 FROM stock_documents WHERE document_type IN ('pos_sale_consumption','pos_sale_reversal')),
+                  'no_pos_sale_events', NOT EXISTS(SELECT 1 FROM pos_sale_events))"""))
+                expected = {'no_active_mappings','no_approved_recipes','no_pos_consumption_or_reversal_docs','no_pos_sale_events'}
+                need(isinstance(result, dict) and set(result) == expected and all(result[k] is True for k in expected))
+                return True
+
+
+            def compare_envs(before, after):
+                need(before.keys() == after.keys())
+                for app in before:
+                    old, ost = before[app]; new, nst = after[app]
+                    need(hmac.compare_digest(old, new))
+                    need((ost.st_dev, ost.st_ino, ost.st_mtime_ns, stat.S_IMODE(ost.st_mode), ost.st_uid, ost.st_gid) ==
+                         (nst.st_dev, nst.st_ino, nst.st_mtime_ns, stat.S_IMODE(nst.st_mode), nst.st_uid, nst.st_gid))
+
+
+            def source_guard(accounting_live,pos_live):
+                pins = {'inventory': INVENTORY_MAIN, 'operations': OPS_MAIN, 'accounting': ACCOUNTING, 'pos': NEW_POS}
+                for app, sha in pins.items():
+                    need(git(app, 'ls-remote', '--exit-code', 'origin', 'refs/heads/main').split() == [sha, 'refs/heads/main'])
+                need(git('inventory', 'rev-parse', INVENTORY+'^{tree}') == INVENTORY_TREE)
+                need(git('inventory', 'rev-parse', INVENTORY_MAIN+'^{tree}') == INVENTORY_MAIN_TREE)
+                git('inventory','merge-base','--is-ancestor',INVENTORY,INVENTORY_MAIN)
+                need(set(git('inventory','diff','--name-only',INVENTORY,INVENTORY_MAIN).splitlines()) == {'backend/alembic/versions/0043_count_density_verification.py','backend/app/api/routes/guided_counts.py','backend/app/api/routes/inventory.py','backend/app/models/count_packages.py','backend/app/services/count_entry.py','backend/app/services/count_packages.py','backend/tests/test_count_packages.py','docs/counting/package-counting.md','frontend/app/counts/[id]/page.tsx','frontend/components/CountWeighing.tsx','frontend/e2e/package-stocktake-live.spec.ts'})
+                need(git('accounting', 'rev-parse', ACCOUNTING+'^{tree}') == ACCOUNTING_TREE)
+                need(git('accounting', 'rev-parse', OLD_ACCOUNTING+'^{tree}') == OLD_ACCOUNTING_TREE)
+                need(git('inventory','rev-parse','HEAD') == INVENTORY)
+                need(git('inventory','status','--porcelain','--untracked-files=no') == '')
+                need(git('pos','rev-parse', NEW_POS+'^{tree}') == POS_TREE)
+                need(git('pos','rev-parse', OLD_POS+'^{tree}') == OLD_POS_TREE)
+                need(git('pos','rev-parse','HEAD') == pos_live)
+                need(git('pos','status','--porcelain','--untracked-files=no') == '')
+                need(os.path.realpath('/opt/accounting-current') == '/opt/accounting-releases/'+accounting_live)
+                need(os.path.realpath('/opt/operations-command-center/current') == '/opt/operations-command-center/releases/'+OPS_LIVE)
+                expected = {'scripts/provision_stock_request_bridge.py','scripts/activate_stock_request_connection.py',
+                            'backend/tests/test_stock_request_bridge_provision.py','backend/tests/test_stock_request_connection_adapter.py',
+                            'docs/STOCK_REQUEST_CONNECTION_ACTIVATION.md'}
+                need(set(git('operations','diff','--name-only',OPS_LIVE,OPS_MAIN).splitlines()) == expected)
+                need(publisher_active() is False)
+
+
+            def read_health(vals, grants):
+                # Loopback, verified trusted runtime keys, no redirect or proxy. Only read-only
+                # roster and catalog POST endpoints. Never submit, call grant endpoints, or log bodies.
+                ops = 'http://127.0.0.1:8200'; inv = 'http://127.0.0.1:8300'
+                live = json_request(ops, '/api/livez')
+                need(live.get('status') == 'ok' and live.get('release_sha') == OPS_LIVE)
+                opready = json_request(ops, '/api/readyz')
+                need(opready.get('release_sha') == OPS_LIVE and opready.get('ready') is True
+                     and all(opready['checks'][key]['ok'] is True for key in ('database','migrations','storage','security')))
+                invready = json_request(inv, '/api/v1/ready')
+                need(invready.get('status') == 'ready' and invready.get('database') == 'ok')
+                need(json_request('http://127.0.0.1:8000', '/healthz').get('ok') is True)
+                need(json_request('http://127.0.0.1:8100', '/readyz').get('sales_ready') is True)
+                need(json_request('http://127.0.0.1:8100', '/readyz/integrations').get('integrations_ready') is True)
+                roster = json_request(ops, '/api/integrations/stock-request-staff/roster',
+                    headers={'X-Integration-Api-Key': vals['inventory'][KEY_NAMES[0]]}, payload={})
+                need(isinstance(roster,list) and 1 <= len(roster) <= 500)
+                need(all(isinstance(row,dict) and type(row.get('operations_user_id')) is int and row['operations_user_id'] > 0
+                         and isinstance(row.get('display_name'),str) and isinstance(row.get('departments'),list) for row in roster))
+                by_id = {row['operations_user_id']:row for row in roster}; need(len(by_id) == len(roster))
+                for grant in grants['grants']:
+                    who = by_id.get(grant['operations_user_id'], {})
+                    need(who.get('display_name') == grant['display_name'] and 'Front Desk' in who.get('departments',[]))
+                    catalog = json_request(inv, '/api/v1/integrations/stock-requests/catalog',
+                        headers={'X-Integration-Token':vals['operations'][KEY_NAMES[1]]},
+                        payload={'operations_user_id':grant['operations_user_id'],'location_id':grant['location_id']})
+                    need(isinstance(catalog,dict) and set(catalog)=={'locations','location_id','items'})
+                    need(catalog['location_id']==grant['location_id'] and catalog['locations']==[
+                        {'id':grant['location_id'],'name':'Hidden Oasis','grant_revision':1}])
+                    need(isinstance(catalog['items'],list))
+                # If another roster member exists, prove missing grant fails closed without creating a request.
+                others = [row for row in roster if row['operations_user_id'] not in {g['operations_user_id'] for g in grants['grants']}]
+                if others:
+                    result = json_request(inv, '/api/v1/integrations/stock-requests/catalog',
+                        headers={'X-Integration-Token':vals['operations'][KEY_NAMES[1]]},
+                        payload={'operations_user_id':others[0]['operations_user_id'],'location_id':None})
+                    need(result == {'locations':[],'location_id':None,'items':[]})
+
+
+            def dedicated_unit_guard(accounting_live, pos_live):
+                configs=(('accounting-backend.service',Path('/opt/accounting-current/deploy/systemd/accounting-backend.service'),'/etc/hiddenoasis/accounting-breakfast.env',True),
+                         ('pos-backend.service',Path('/opt/pos-cloud-online/deploy/systemd/pos-backend.service'),'/etc/hiddenoasis/pos-breakfast.env',True),
+                         ('pos-sync-worker.service',Path('/opt/pos-cloud-online/deploy/systemd/pos-sync-worker.service'),'/etc/hiddenoasis/pos-breakfast.env',True))
+                for unit,source,path,expected in configs:
+                    installed=Path('/etc/systemd/system')/unit
+                    need(installed.read_bytes()==source.read_bytes())
+                    need((('EnvironmentFile=-'+path) in source.read_text().splitlines())==expected)
+                    effective=read_command(['systemctl','show',unit,'--property=EnvironmentFiles','--value']).decode()
+                    need((path in effective)==expected)
+                print('DEDICATED_BACKEND_UNIT_CONTRACT_VERIFIED=true',flush=True)
+
+
+            EXPECTED_MENU_FINGERPRINT='c3d233a780ec6bd6e8679d3d1e1af6aaea091c1db00f21376a6e880dd19f0252'
+
+
+            def catalog_readiness():
+                # Catalog-only aggregate plus option structure/price validation, no item names, booking or receipt details logged.
+                available='is_active IS TRUE AND is_available IS TRUE AND availability_override IS DISTINCT FROM FALSE'
+                breakfast="(lower(trim(COALESCE(module_slug,'')))='breakfast' OR lower(trim(COALESCE(category_name,''))) IN ('breakfast','all-day breakfast'))"
+                eligible='('+available+' AND '+breakfast+')'
+                query="SELECT json_build_object('breakfast_module_count',COUNT(*) FILTER(WHERE lower(trim(COALESCE(module_slug,'')))='breakfast'), 'breakfast_category_count',COUNT(*) FILTER(WHERE lower(trim(COALESCE(category_name,'')))='breakfast'), 'all_day_breakfast_category_count',COUNT(*) FILTER(WHERE lower(trim(COALESCE(category_name,'')))='all-day breakfast'), 'active_available_breakfast',COUNT(*) FILTER(WHERE "+eligible+"), 'breakfast_zero_tax_service',COUNT(*) FILTER(WHERE "+eligible+" AND COALESCE(tax_rate,0)=0 AND COALESCE(service_charge_rate,0)=0), 'breakfast_nonzero_tax_service',COUNT(*) FILTER(WHERE "+eligible+" AND (COALESCE(tax_rate,0)<>0 OR COALESCE(service_charge_rate,0)<>0)), 'negative_addon_prices',COUNT(*) FILTER(WHERE "+available+" AND NOT "+breakfast+" AND price<0), 'zero_addon_prices',COUNT(*) FILTER(WHERE "+available+" AND NOT "+breakfast+" AND price=0)) FROM public.catalog_items"
+                result=json.loads(pos_database(query))
+                need(set(result)=={'breakfast_module_count','breakfast_category_count','all_day_breakfast_category_count','active_available_breakfast','breakfast_zero_tax_service','breakfast_nonzero_tax_service','negative_addon_prices','zero_addon_prices'} and all(type(x) is int and x>=0 for x in result.values()))
+                need(result['breakfast_zero_tax_service']+result['breakfast_nonzero_tax_service']==result['active_available_breakfast'])
+                # Hash only the owner-verified exact available menu SKU/normal-price pairs; never log item identifiers/names/prices.
+                menu=json.loads(pos_database("SELECT COALESCE(json_agg(json_build_array(sku_code,price::text) ORDER BY sku_code),'[]'::json) FROM public.catalog_items WHERE "+eligible))
+                need(isinstance(menu,list) and len(menu)==result['active_available_breakfast'])
+                try:
+                    pairs=sorted((str(sku),format(Decimal(str(price)).quantize(Decimal('0.01')),'f')) for sku,price in menu)
+                    menu_match=hmac.compare_digest(hashlib.sha256(json.dumps(pairs,separators=(',',':')).encode()).hexdigest(),EXPECTED_MENU_FINGERPRINT)
+                except (ValueError,InvalidOperation,TypeError):menu_match=False
+                result['owner_verified_menu_exact_match']=menu_match
+                rows=json.loads(pos_database("SELECT COALESCE(json_agg(COALESCE(modifier_groups_json,'[]')),'[]'::json) FROM public.catalog_items WHERE "+available))
+                need(isinstance(rows,list) and len(rows)<=10000)
+                invalid=negative=positive=zero=0
+                for raw in rows:
+                    try:
+                        groups=json.loads(raw or '[]');need(isinstance(groups,list));ids=set()
+                        for group in groups:
+                            need(isinstance(group,dict) and group.get('id') and isinstance(group.get('options',[]),list))
+                            gid=str(group['id']);need(gid not in ids);ids.add(gid);labels=set()
+                            for option in group.get('options',[]):
+                                need(isinstance(option,dict) and isinstance(option.get('label'),str) and option['label'] and option['label'] not in labels);labels.add(option['label'])
+                                price=Decimal(str(option.get('price_delta') or 0));need(price.is_finite() and abs(price)<=Decimal('1000000') and price==price.quantize(Decimal('0.01')))
+                                if price<0:negative+=1
+                                elif price>0:positive+=1
+                                else:zero+=1
+                    except (ValueError,RuntimeError,InvalidOperation,TypeError):invalid+=1
+                result.update({'invalid_option_configurations':invalid,'negative_modifier_prices':negative,'positive_priced_options':positive,'zero_priced_options':zero})
+                print('POS_BREAKFAST_CATALOG_READONLY_COUNTS='+json.dumps(result,sort_keys=True),flush=True)
+                compatible=menu_match and result['active_available_breakfast']>0 and result['breakfast_nonzero_tax_service']==0 and result['negative_addon_prices']==0 and result['zero_addon_prices']==0 and invalid==0 and negative==0
+                print('POS_BREAKFAST_CATALOG_ACTIVATION_COMPATIBLE='+str(compatible).lower(),flush=True)
+                return compatible
+
+
+            def history_counts():
+                # Read-only aggregate preservation; legitimate live new orders may increase counts.
+                return {**{'accounting_'+t:int(accounting_database('SELECT COUNT(*) FROM public.'+t)) for t in ('breakfast_allowances','breakfast_reservations','breakfast_guest_slots')},
+                        **{'pos_'+t:int(pos_database('SELECT COUNT(*) FROM public.'+t)) for t in ('pos_orders','pos_order_payments','sync_outbox_events')}}
+
+
+            def history_preserved(baseline):
+                current=history_counts()
+                # Outbox is a queue and may legitimately be pruned/synced; do not assert its count.
+                need(all(current[k]>=v for k,v in baseline.items() if k!='pos_sync_outbox_events'))
+
+
+            def cafe_readiness():
+                settings=json.loads(pos_database("""SELECT COALESCE(json_object_agg(key,value_json),'{}'::json)
+                    FROM system_settings WHERE key IN ('operational_role_access.cafe','operational_role_access.barista')"""))
+                role_counts=json.loads(pos_database("""SELECT COALESCE(json_object_agg(role,n),'{}'::json) FROM (
+                    SELECT lower(trim(u.role)) AS role,COUNT(*) AS n FROM users u
+                    WHERE u.is_active IS TRUE AND lower(trim(u.role)) IN ('cafe','barista')
+                    AND NOT EXISTS(SELECT 1 FROM user_permission_overrides o JOIN permissions p ON p.id=o.permission_id
+                        WHERE o.user_id=u.id AND o.is_allowed IS FALSE AND p.key='kitchen.view')
+                    GROUP BY lower(trim(u.role))) t"""))
+                enabled={}
+                for role in ('cafe','barista'):
+                    raw=settings.get('operational_role_access.'+role)
+                    value=json.loads(raw) if raw is not None else {'tickets':True,'terminal':True,'recipes':True}
+                    need(isinstance(value,dict) and set(value)=={'tickets','terminal','recipes'} and all(type(v) is bool for v in value.values()))
+                    enabled[role]=value['tickets'] and int(role_counts.get(role,0))>0
+                ready=any(enabled.values())
+                print('CAFE_ROLE_TICKETS_ACTIVATION_COMPATIBLE='+str(ready).lower(),flush=True)
+                return ready
+
+
+            def main():
+                need(len(sys.argv)==3 and os.geteuid()==0)
+                accounting, pos = map(Path,sys.argv[1:])
+                need(all(p.is_file() and not p.is_symlink() for p in (accounting,pos)))
+                source_guard(OLD_ACCOUNTING,OLD_POS)
+                dedicated_unit_guard(OLD_ACCOUNTING,OLD_POS)
+                accounting_entitlement_guard(False);pos_entitlement_guard(False)
+                need(database('SELECT version_num FROM alembic_version')=='0042_request_departments')
+                before,vals=env_state();grants=grant_state();read_health(vals,grants)
+                transport=pos_transport_state();need(pos_consumption_guard());historical=history_counts()
+                print('PAIRED_CODE_RELEASE_PRECHECK=true',flush=True)
+                # Prebuild exact compatible old runtime before additive migration, then canonical independent backup.
+                try:
+                    subprocess.run(['bash',str(accounting),ACCOUNTING],check=True,timeout=95*60)
+                except subprocess.CalledProcessError:
+                    if accounting_database('SELECT version_num FROM alembic_version') != '0020_breakfast_preselection':raise
+                    accounting_entitlement_guard(True);pos_entitlement_guard(False)
+                    need(os.path.realpath('/opt/accounting-current') in {'/opt/accounting-releases/'+OLD_ACCOUNTING,'/opt/accounting-releases/'+ACCOUNTING})
+                    env,mapped=env_state(False);compare_envs(before,env);need(grant_state()==grants);need(pos_consumption_guard())
+                    subprocess.run(['bash',str(accounting),ACCOUNTING,'recover'],check=True,timeout=25*60)
+                    source_guard('125ee62278784dc4174a60a7edacf22b0c406d2c',OLD_POS)
+                    recovered,current=env_state();compare_envs(before,recovered);read_health(current,grants)
+                    history_preserved(historical)
+                    print('ACCOUNTING_COMPATIBILITY_RECOVERY_VERIFIED=true',flush=True)
+                    raise
+                source_guard(ACCOUNTING,OLD_POS)
+                dedicated_unit_guard(ACCOUNTING,OLD_POS)
+                accounting_entitlement_guard(True);pos_entitlement_guard(False)
+                middle,current=env_state();compare_envs(before,middle);need(grant_state()==grants)
+                read_health(current,grants);need(pos_transport_state()==transport);need(pos_consumption_guard())
+                print('ACCOUNTING_CODE_PHASE_VERIFIED=true',flush=True)
+                # Only after exact Accounting live and all guards pass, protected POS native backup/migration build.
+                try:
+                    subprocess.run(['bash',str(pos),NEW_POS],check=True,timeout=70*60)
+                except subprocess.CalledProcessError:
+                    # Only prior runtime at exact additive schema and zero new evidence may recover.
+                    # Pre-migration failures are not retried. A recovery remains a failed release.
+                    source_guard(ACCOUNTING,OLD_POS)
+                    dedicated_unit_guard(ACCOUNTING,OLD_POS)
+                    if pos_database('SELECT version_num FROM alembic_version') != '0017_breakfast_drink_task':
+                        raise
+                    accounting_entitlement_guard(True);pos_entitlement_guard(True)
+                    need(grant_state()==grants);need(pos_consumption_guard())
+                    need(all(p.is_file() and not p.is_symlink() for p in (Path('/etc/hiddenoasis/accounting-breakfast.env'),Path('/etc/hiddenoasis/pos-breakfast.env'))))
+                    for app,path in {**ENV_FILES,'accounting_breakfast':Path('/etc/hiddenoasis/accounting-breakfast.env'),'pos_breakfast':Path('/etc/hiddenoasis/pos-breakfast.env')}.items():
+                        compare_envs({app:before[app]},{app:read_env(path,0)})
+                    subprocess.run(['bash',str(pos),NEW_POS,'recover'],check=True,timeout=25*60)
+                    compat='fecc355b1790c5d35ee90b0a74291fd514ce603c'
+                    source_guard(ACCOUNTING,compat);dedicated_unit_guard(ACCOUNTING,compat)
+                    accounting_entitlement_guard(True);pos_entitlement_guard(True)
+                    recovered,current=env_state();compare_envs(before,recovered);need(grant_state()==grants)
+                    read_health(current,grants);need(pos_transport_state()==transport);need(pos_consumption_guard())
+                    history_preserved(historical)
+                    print('POS_COMPATIBILITY_RECOVERY_VERIFIED=true',flush=True)
+                    raise
+                source_guard(ACCOUNTING,NEW_POS)
+                dedicated_unit_guard(ACCOUNTING,NEW_POS)
+                accounting_entitlement_guard(True);pos_entitlement_guard(True)
+                need(database('SELECT version_num FROM alembic_version')=='0042_request_departments')
+                after,current=env_state();compare_envs(before,after);need(grant_state()==grants)
+                read_health(current,grants);need(pos_transport_state()==transport);need(pos_consumption_guard())
+                history_preserved(historical)
+                catalog_readiness();cafe_readiness()
+                print('POS_CODE_PHASE_VERIFIED=true',flush=True)
+                print('ACTIVE_BRIDGE_AND_POS_TRANSPORT_PRESERVED=true',flush=True)
+                print('PAIRED_OVERNIGHT_BREAKFAST_CODE_RELEASE_VERIFIED=true',flush=True)
+
+            if __name__=='__main__':
+                try:main()
+                except BaseException:
+                    print('PAIRED_OVERNIGHT_BREAKFAST_CODE_RELEASE_VERIFIED=false',file=sys.stderr,flush=True);sys.exit(1)
+            PYGUARD
+            chmod 0600 "$work/active_guard.py"
+            /usr/bin/python3 "$work/active_guard.py" "$work/native-accounting.sh" "$work/native-pos.sh"
+            curl -fsS --max-time 15 https://operations.hiddenoasis.app/api/readyz >/dev/null
+            curl -fsS --max-time 15 https://inventory.hiddenoasis.app/api/v1/ready >/dev/null
+            curl -fsS --max-time 15 https://accounting.hiddenoasis.app/healthz >/dev/null
+            curl -fsS --max-time 15 https://pos.hiddenoasis.app/readyz >/dev/null
+            curl -fsS --max-time 15 https://staff.hiddenoasis.app/login >/dev/null
+            echo "PAIRED_OVERNIGHT_BREAKFAST_CODE_RELEASE_PASS pos_sha=$POS_SHA"
+            echo "INVENTORY_OPERATIONS_UNCHANGED_AND_NO_CONFIG_OR_GRANT_CHANGES"
+            RELEASE
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              bash "$helper" "$POS_SHA"
+            else
+              sudo -n bash "$helper" "$POS_SHA"
+            fi
+
