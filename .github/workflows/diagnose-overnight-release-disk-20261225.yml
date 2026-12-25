@@ -1,0 +1,113 @@
+name: Read-only overnight release disk safety diagnostic
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/diagnose-overnight-release-disk-20261225.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - name: Read only aggregate capacity, current runtime and protected backup guard
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 12m
+          script: |
+            set -euo pipefail
+            set +x
+            helper="$(mktemp /tmp/overnight-disk-diagnostic.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'READONLY'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            echo "ACCOUNTING_LIVE=$(basename "$(readlink -f /opt/accounting-current)")"
+            echo "POS_LIVE=$(git -C /opt/pos-cloud-online rev-parse HEAD)"
+            echo "INVENTORY_LIVE=$(git -C /opt/inventory-procurement-online rev-parse HEAD)"
+            echo "OPERATIONS_LIVE=$(basename "$(readlink -f /opt/operations-command-center/current)")"
+            for db in hiddenoasis_erp_live hiddenoasis_pos_live hiddenoasis_inventory_live; do
+              echo "SCHEMA_$db=$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d "$db" -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')"
+            done
+            echo "ACCOUNTING_NEW_TABLE_EXISTS=$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc "BEGIN READ ONLY; SELECT to_regclass('public.breakfast_plan_slots') IS NOT NULL; COMMIT;")"
+            echo "POS_NEW_TABLE_EXISTS=$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc "BEGIN READ ONLY; SELECT to_regclass('public.breakfast_drink_tasks') IS NOT NULL; COMMIT;")"
+            for unit in accounting-backend accounting-frontend accounting-operations-outbox pos-backend pos-frontend pos-sync-worker hiddenoasis-inventory-backend operations-backend; do
+              echo "SERVICE_$unit=$(systemctl is-active "$unit" || true)"
+            done
+            /usr/bin/python3 - <<'PY'
+            from pathlib import Path
+            import os,hmac,stat,subprocess
+            names={'ACCOUNTING_POS_BREAKFAST_KEY','ACCOUNTING_POS_BREAKFAST_URL','ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED','ACCOUNTING_BREAKFAST_POS_CATALOG_URL','POS_BREAKFAST_PRESELECTION_ENABLED','POS_BREAKFAST_DRINK_STATION'}
+            expected={}
+            for label in ('accounting','pos'):
+                p=Path('/etc/hiddenoasis/'+label+'-breakfast.env')
+                st=p.lstat()
+                assert stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode)==0o600 and st.st_uid==0
+                data={}
+                for line in p.read_text().splitlines():
+                    if '=' in line and not line.lstrip().startswith('#'):
+                        k,v=line.split('=',1)
+                        if k in names:data[k]=v
+                expected[label]=data
+            old=(set(expected['accounting'])=={'ACCOUNTING_POS_BREAKFAST_KEY'} and set(expected['pos'])=={'ACCOUNTING_POS_BREAKFAST_KEY','ACCOUNTING_POS_BREAKFAST_URL'} and hmac.compare_digest(expected['accounting']['ACCOUNTING_POS_BREAKFAST_KEY'],expected['pos']['ACCOUNTING_POS_BREAKFAST_KEY']) and expected['pos']['ACCOUNTING_POS_BREAKFAST_URL']=='http://127.0.0.1:8000')
+            runtime=True
+            for unit,label in [('accounting-backend','accounting'),('pos-backend','pos'),('pos-sync-worker','pos')]:
+                pid=subprocess.check_output(['systemctl','show','-p','MainPID','--value',unit],text=True).strip()
+                vals={}
+                if pid.isdigit() and int(pid)>0:
+                    for raw in Path('/proc/'+pid+'/environ').read_bytes().split(b'\0'):
+                        k,sep,v=raw.partition(b'=')
+                        if sep and k.decode(errors='ignore') in names:vals[k.decode()]=v.decode()
+                if vals!=expected[label]:runtime=False
+            print('OLD_BREAKFAST_SCOPE_PRESERVED='+str(old).lower())
+            print('OLD_BREAKFAST_RUNTIME_SCOPE_MATCH='+str(runtime).lower())
+            PY
+            echo "BACKUP_FS=$(df -B1 --output=size,used,avail,pcent /var/backups/hiddenoasis/accounting | tail -n1 | xargs)"
+            echo "RELEASE_FS=$(df -B1 --output=size,used,avail,pcent /opt/accounting-releases | tail -n1 | xargs)"
+            fs="$(stat -c %d /var/backups/hiddenoasis/accounting)"
+            # Exact cache directories only. Aggregate sizes, mount identity, type and owner; no filenames or contents.
+            for path in /root/.cache/pip /root/.npm/_cacache /root/.cache/node/corepack /root/.cache/yarn /var/cache/apt/archives /home/hiddenoasis/.cache/pip /home/hiddenoasis/.npm/_cacache /opt/accounting-releases /opt/pos-cloud-online/frontend/.next/cache /var/backups/hiddenoasis/accounting; do
+              if [[ -d "$path" && ! -L "$path" ]]; then
+                bytes=$(du -x -s -B1 -- "$path" | cut -f1)
+                dev=$(stat -c %d "$path")
+                printf 'PATH_AGGREGATE %s bytes=%s same_backup_fs=%s owner=%s mode=%s\n' "$path" "$bytes" "$([[ "$dev" == "$fs" ]] && echo true || echo false)" "$(stat -c %U "$path")" "$(stat -c %a "$path")"
+              else
+                printf 'PATH_AGGREGATE %s absent_or_not_regular_directory\n' "$path"
+              fi
+            done
+            for sha in 125ee62278784dc4174a60a7edacf22b0c406d2c 564c215603d07d5db85abcf4635ef695d91676b1; do
+              root="/opt/accounting-releases/$sha"
+              test -d "$root" && test ! -L "$root"
+              grep -Fx 'alembic_head=0020_breakfast_preselection' "$root/.release-manifest" >/dev/null
+              echo "PREPARED_IMMUTABLE_RELEASE_$sha=true"
+            done
+            for process in npm pip node; do
+              echo "PROCESS_COUNT_$process=$(pgrep -xc "$process" || true)"
+            done
+            for url in http://127.0.0.1:8000/healthz http://127.0.0.1:8100/healthz http://127.0.0.1:8100/readyz http://127.0.0.1:8300/api/v1/ready http://127.0.0.1:8200/api/readyz https://staff.hiddenoasis.app/login; do
+              printf 'HEALTH %s ' "$url"
+              curl --silent --show-error --max-time 15 --output /dev/null --write-out '%{http_code}\n' "$url" || true
+            done
+            echo 'READONLY_DISK_DIAGNOSTIC_COMPLETE=true'
+            READONLY
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then bash "$helper"; else sudo -n bash "$helper"; fi
