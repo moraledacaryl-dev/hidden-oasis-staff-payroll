@@ -1,0 +1,131 @@
+name: Protected read-only Cafe role ticket readiness and capacity
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/read-only-cafe-ticket-readiness-20261225.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - name: Inspect only Cafe/barista role readiness on exact code-only runtime
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 12m
+          script: |
+            set -euo pipefail
+            set +x
+            helper="$(mktemp /tmp/cafe-ticket-readiness.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'DIAGNOSTIC'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            runtime_guard() {
+              test "$(readlink -f /opt/accounting-current)" = /opt/accounting-releases/564c215603d07d5db85abcf4635ef695d91676b1
+              test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = 75ada2b4304dcced74b7b35fdad3727c3e2384f7
+              test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa
+              test "$(basename "$(readlink -f /opt/operations-command-center/current)")" = a703196f7d2e920f25e24a414f82ad0ef9290444
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0020_breakfast_preselection
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0017_breakfast_drink_task
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_inventory_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0042_request_departments
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc "BEGIN READ ONLY; SELECT to_regclass('public.breakfast_plan_slots') IS NOT NULL; COMMIT;")" = t
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc "BEGIN READ ONLY; SELECT to_regclass('public.breakfast_drink_tasks') IS NOT NULL; COMMIT;")" = t
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc 'BEGIN READ ONLY; SELECT COUNT(*) FROM breakfast_plan_slots; COMMIT;')" = 0
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc 'BEGIN READ ONLY; SELECT COUNT(*) FROM breakfast_drink_tasks; COMMIT;')" = 0
+              for unit in accounting-backend accounting-frontend accounting-operations-outbox pos-backend pos-frontend pos-sync-worker hiddenoasis-inventory-backend operations-backend; do
+                test "$(systemctl is-active "$unit")" = active
+              done
+              for file in /etc/hiddenoasis/accounting-breakfast.env /etc/hiddenoasis/pos-breakfast.env; do
+                test -f "$file" && test ! -L "$file"
+                test "$(stat -c '%u:%a' "$file")" = 0:600
+                ! grep -Eq '^(ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED|ACCOUNTING_BREAKFAST_POS_CATALOG_URL|POS_BREAKFAST_PRESELECTION_ENABLED|POS_BREAKFAST_DRINK_STATION)=' "$file"
+              done
+              for sha in 125ee62278784dc4174a60a7edacf22b0c406d2c 564c215603d07d5db85abcf4635ef695d91676b1; do
+                root="/opt/accounting-releases/$sha"
+                test -d "$root" && test ! -L "$root"
+                grep -Fx 'alembic_head=0020_breakfast_preselection' "$root/.release-manifest" >/dev/null
+              done
+              for url in http://127.0.0.1:8000/healthz http://127.0.0.1:8100/healthz http://127.0.0.1:8100/readyz http://127.0.0.1:8300/api/v1/ready http://127.0.0.1:8200/api/readyz https://staff.hiddenoasis.app/login; do
+                test "$(curl --silent --show-error --max-time 15 --output /dev/null --write-out '%{http_code}' "$url")" = 200
+              done
+              echo 'CURRENT_CODE_ONLY_RUNTIME_SCHEMA_FLAGS_AND_HEALTH_VERIFIED=true'
+            }
+            runtime_guard
+            /usr/bin/python3 - <<'PY'
+            import os,json,subprocess
+            def query(sql):
+                return json.loads(subprocess.check_output(['sudo','-u','postgres','psql','-X','-q','-v','ON_ERROR_STOP=1','-d','hiddenoasis_pos_live','-Atqc','BEGIN READ ONLY; '+sql+'; COMMIT;'],stderr=subprocess.DEVNULL))
+            # Exact permission service primary operational roles use owner's
+            # tickets/terminal/recipes feature booleans. Only explicit personal
+            # deny subtracts kitchen.view; secondary role alone does not make
+            # user beverage authority under breakfast_preparation.roles().
+            settings=query("""SELECT COALESCE(json_object_agg(key,value_json),'{}'::json)
+              FROM system_settings WHERE key IN ('operational_role_access.cafe','operational_role_access.barista')""")
+            result={}
+            for role in ('cafe','barista'):
+                raw=settings.get('operational_role_access.'+role)
+                defaults={'tickets':True,'terminal':True,'recipes':True}
+                data=json.loads(raw) if raw is not None else defaults
+                valid=isinstance(data,dict) and set(data)==set(defaults) and all(type(v) is bool for v in data.values())
+                # No arbitrary system setting values printed, only expected
+                # schema booleans. Do not propose changing other features.
+                result[role]={'settings_present':raw is not None,'settings_valid':valid,
+                              'tickets':data['tickets'] if valid else None,
+                              'terminal':data['terminal'] if valid else None,
+                              'recipes':data['recipes'] if valid else None}
+            counts=query("""SELECT COALESCE(json_object_agg(role,counts),'{}'::json) FROM (
+              SELECT role,
+              json_build_object('active_primary',COUNT(*) FILTER(WHERE is_active),
+                  'inactive_primary',COUNT(*) FILTER(WHERE NOT is_active),
+                  'active_exact_primary',COUNT(*) FILTER(WHERE is_active AND exact_role=role),
+                  'active_explicit_ticket_deny',COUNT(*) FILTER(WHERE is_active AND denied),
+                  'active_exact_no_deny',COUNT(*) FILTER(WHERE is_active AND exact_role=role AND NOT denied),
+                  'active_exact_no_deny_password_change_pending',COUNT(*) FILTER(WHERE is_active AND exact_role=role AND NOT denied AND must_change_password)) AS counts
+              FROM (SELECT lower(trim(u.role)) AS role, lower(u.role) AS exact_role,u.is_active,u.must_change_password,
+                EXISTS(SELECT 1 FROM user_permission_overrides o JOIN permissions p ON p.id=o.permission_id
+                  WHERE o.user_id=u.id AND o.is_allowed IS FALSE AND p.key='kitchen.view') AS denied
+                FROM users u WHERE lower(trim(u.role)) IN ('cafe','barista')) t GROUP BY role) g""")
+            secondary=query("""SELECT COALESCE(json_object_agg(role,n),'{}'::json) FROM (
+              SELECT r.code AS role,COUNT(DISTINCT u.id) AS n FROM users u JOIN user_roles ur ON ur.user_id=u.id
+              JOIN roles r ON r.id=ur.role_id WHERE u.is_active IS TRUE AND r.is_active IS TRUE
+                AND r.code IN ('cafe','barista') AND lower(trim(u.role)) NOT IN ('cafe','barista') GROUP BY r.code) t""")
+            permissions=query("""SELECT json_build_object('kitchen_view_permission_registered',
+              EXISTS(SELECT 1 FROM permissions WHERE key='kitchen.view'),
+              'kitchen_view_permission_active',EXISTS(SELECT 1 FROM permissions WHERE key='kitchen.view' AND is_active))""")
+            for role in ('cafe','barista'):
+                for k in ('active_primary','inactive_primary','active_exact_primary','active_explicit_ticket_deny','active_exact_no_deny','active_exact_no_deny_password_change_pending'):
+                    result[role][k]=int(counts.get(role,{}).get(k,0))
+                result[role]['active_secondary_only']=int(secondary.get(role,0))
+                result[role]['ticket_ready']=bool(result[role]['settings_valid'] and result[role]['tickets'] and result[role]['active_exact_no_deny']>0)
+            print('CAFE_ROLE_READINESS_COUNTS='+json.dumps(result,sort_keys=True),flush=True)
+            print('CAFE_KITCHEN_PERMISSION='+json.dumps(permissions,sort_keys=True),flush=True)
+            print('CAFE_STATION_ACTIVATION_COMPATIBLE='+str(any(x['ticket_ready'] for x in result.values())).lower(),flush=True)
+            v=os.statvfs('/var/backups/hiddenoasis/accounting')
+            print('CURRENT_BACKUP_FREE_BYTES='+str(v.f_bavail*v.f_frsize),flush=True)
+            print('READ_ONLY_CAFE_DIAGNOSTIC_COMPLETE=true',flush=True)
+            PY
+            runtime_guard
+            DIAGNOSTIC
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then bash "$helper"; else sudo -n bash "$helper"; fi
