@@ -72,7 +72,7 @@ jobs:
             runtime_guard
             set +e
             /usr/bin/python3 - <<'PY'
-            import os,re,stat,subprocess,sys,pwd,hashlib
+            import os,re,stat,subprocess,sys,pwd,hashlib,csv,base64,ssl
             from pathlib import Path
             SOURCE=Path('/opt/accounting-program-online')
             ROOT=Path('/opt/accounting-releases')
@@ -175,6 +175,29 @@ jobs:
                 if name.startswith(('backend/.venv/','frontend/node_modules/','frontend/.next/')):return True
                 parts=Path(name).parts
                 return name.startswith('backend/') and '__pycache__' in parts and name.endswith(('.pyc','.pyo'))
+            def verified_public_pip_ca(path,name):
+                # requirements.lock.txt does NOT include standalone certifi.
+                # venv bootstrap pip vendors this exact public CA bundle.
+                # Permit only its canonical path and installed pip RECORD
+                # hash, and confirm it parses as public certificates only.
+                if name!='backend/.venv/lib/python3.12/site-packages/pip/_vendor/certifi/cacert.pem':return False
+                q=path/name
+                if not q.is_file() or q.is_symlink():return False
+                raw=q.read_bytes()
+                if b'PRIVATE KEY' in raw:return False
+                begins=re.findall(br'-----BEGIN ([^-\r\n]+)-----',raw)
+                ends=re.findall(br'-----END ([^-\r\n]+)-----',raw)
+                if not begins or begins!=ends or any(x!=b'CERTIFICATE' for x in begins):return False
+                site=q.parents[3]
+                records=list(site.glob('pip-*.dist-info/RECORD'))
+                if len(records)!=1 or not records[0].is_file() or records[0].is_symlink():return False
+                expected='sha256='+base64.urlsafe_b64encode(hashlib.sha256(raw).digest()).decode().rstrip('=')
+                with records[0].open(newline='') as f:
+                    matches=[row for row in csv.reader(f) if row and row[0]=='pip/_vendor/certifi/cacert.pem']
+                if len(matches)!=1 or len(matches[0])!=3 or matches[0][1]!=expected or matches[0][2]!=str(len(raw)):return False
+                ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                ctx.load_verify_locations(cafile=str(q))
+                return bool(ctx.get_ca_certs())
             def check_target(sha,dev):
                 path=ROOT/sha
                 mount_guard(path,dev)
@@ -191,6 +214,7 @@ jobs:
                 for key,blob in (
                     ('scripts/release/prepare-release.sh','522708ea68611e5391101cf21ce4d9b58a74c561'),
                     ('backend/requirements.txt','6d1e3652635b525e2ff2f1860620cf118e71dcb2'),
+                    ('backend/requirements.lock.txt','03ff0cbbe955bc27b32b92e0cf1252bee38af397'),
                     ('frontend/package-lock.json',lockblob),
                 ):
                     need(git(SOURCE,'rev-parse',sha+':'+key).decode().strip()==blob,'REBUILD_SOURCE_BLOB_MISMATCH')
@@ -214,7 +238,7 @@ jobs:
                         name=os.fsdecode(raw)
                         need(allowed_generated(name),'UNKNOWN_UNTRACKED_OR_IGNORED_FILE')
                         low=Path(name).name.lower()
-                        need(not(low=='.env' or low.startswith('.env.') or low.endswith(('.db','.sqlite','.sqlite3','.pem','.key','.p12','.pfx','.tar.gz'))),'POSSIBLE_SECRET_OR_DATA_ARTIFACT')
+                        need(not(low=='.env' or low.startswith('.env.') or low.endswith(('.db','.sqlite','.sqlite3','.pem','.key','.p12','.pfx','.tar.gz'))) or verified_public_pip_ca(path,name),'POSSIBLE_SECRET_OR_DATA_ARTIFACT')
                 for rel in ('data','uploads','backend/data','backend/uploads','storage','backups','db'):
                     q=path/rel
                     need(not q.is_symlink() and (not q.exists() or (q.is_dir() and next(q.iterdir(),None) is None)),'POSSIBLE_DATA_DIRECTORY')
