@@ -1,0 +1,212 @@
+name: Protected same-schema POS linked staff enrollment release
+# Inert definition. A separate exact request is required.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/pos-linked-staff-enrollment-20261226.json'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - name: Verify exact request and reviewed source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=moraledacaryl-dev/pos-cloud-online
+          request=.github/deploy-requests/pos-linked-staff-enrollment-20261226.json
+          git merge-base --is-ancestor faa6653dac8321b03868d95df59c9152a444957b "$BEFORE_SHA"
+          test "$(git diff --name-only "$BEFORE_SHA" "$RUN_SHA")" = "$request"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" | grep -Fx "$request" >/dev/null
+          jq -e '.target=="pos-linked-staff-enrollment-code-only-production" and .release_sha=="7782111cf957c43078c6de307cfbb8e1a5357dcd" and .reviewed_candidate=="90339bf2a1a1767d798994e70f698a725d0e7657" and .release_tree=="aabb7b0cc2f4ef764b90a17e366c41b2f450fb2b" and .previous_pos_sha=="75ada2b4304dcced74b7b35fdad3727c3e2384f7" and .previous_tree=="dc79efd3b1aacdf0a642462e31a2a1a9c7430853" and .schema_revision=="0017_breakfast_drink_task" and .owner_approved_release==true and .create_employee_accounts==false and .enable_overnight_breakfast==false and .enable_stock_deductions==false and .financial_data_changes_authorized==false' "$request" >/dev/null
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = 7782111cf957c43078c6de307cfbb8e1a5357dcd
+          for sha in 7782111cf957c43078c6de307cfbb8e1a5357dcd 90339bf2a1a1767d798994e70f698a725d0e7657; do
+            test "$(gh api "repos/$repo/git/commits/$sha" --jq .tree.sha)" = aabb7b0cc2f4ef764b90a17e366c41b2f450fb2b
+          done
+          test "$(gh api "repos/$repo/git/commits/75ada2b4304dcced74b7b35fdad3727c3e2384f7" --jq .tree.sha)" = dc79efd3b1aacdf0a642462e31a2a1a9c7430853
+          verify() {
+            local sha="$1" event="$2"; shift 2
+            local runs name
+            runs="$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=$event&per_page=100")"
+            for name in "$@"; do
+              jq -e --arg name "$name" --arg sha "$sha" --arg event "$event" '
+                [.workflow_runs[]|select(.name==$name and .head_sha==$sha and .event==$event and ($event!="push" or .head_branch=="main"))] | sort_by((.run_started_at//.created_at),.id,(.run_attempt//1)) | last | .status=="completed" and .conclusion=="success"
+              ' <<<"$runs" >/dev/null
+              echo "POS_EXACT_GATE_PASS=$name"
+            done
+          }
+          checks=("CI" "Production-equivalent CI" "Container parity CI" "Role matrix recertification" "Pass 16 isolated staging runtime" "Pass 16 isolated synthetic restore" "Pass 16 Accounting HTTP outage and replay" "Pass 16 Inventory HTTP outage and replay")
+          verify 90339bf2a1a1767d798994e70f698a725d0e7657 pull_request "${checks[@]}" "POS employee training"
+          verify 7782111cf957c43078c6de307cfbb8e1a5357dcd push "${checks[@]}"
+  deploy:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 90
+    steps:
+      - name: Deploy exact same-schema POS source without account or settings changes
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 80m
+          script: |
+            set -euo pipefail
+            set +x
+            helper="$(mktemp /tmp/pos-staff-enrollment-deploy.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'RELEASE'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            shopt -s inherit_errexit
+            set +x
+            umask 077
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            runtime_guard() {
+              test "$(readlink -f /opt/accounting-current)" = /opt/accounting-releases/564c215603d07d5db85abcf4635ef695d91676b1
+              test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = "$1"
+              test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa
+              test "$(basename "$(readlink -f /opt/operations-command-center/current)")" = a703196f7d2e920f25e24a414f82ad0ef9290444
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0020_breakfast_preselection
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0017_breakfast_drink_task
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_inventory_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0042_request_departments
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc "BEGIN READ ONLY; SELECT to_regclass('public.breakfast_plan_slots') IS NOT NULL; COMMIT;")" = t
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc "BEGIN READ ONLY; SELECT to_regclass('public.breakfast_drink_tasks') IS NOT NULL; COMMIT;")" = t
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc 'BEGIN READ ONLY; SELECT COUNT(*) FROM breakfast_plan_slots; COMMIT;')" = 0
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc 'BEGIN READ ONLY; SELECT COUNT(*) FROM breakfast_drink_tasks; COMMIT;')" = 0
+              for unit in accounting-backend accounting-frontend accounting-operations-outbox pos-backend pos-frontend pos-sync-worker hiddenoasis-inventory-backend operations-backend; do
+                test "$(systemctl is-active "$unit")" = active
+              done
+              for file in /etc/hiddenoasis/accounting-breakfast.env /etc/hiddenoasis/pos-breakfast.env; do
+                test -f "$file" && test ! -L "$file"
+                test "$(stat -c '%u:%a' "$file")" = 0:600
+                ! grep -Eq '^(ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED|ACCOUNTING_BREAKFAST_POS_CATALOG_URL|POS_BREAKFAST_PRESELECTION_ENABLED|POS_BREAKFAST_DRINK_STATION)=' "$file"
+              done
+              for sha in 125ee62278784dc4174a60a7edacf22b0c406d2c 564c215603d07d5db85abcf4635ef695d91676b1; do
+                root="/opt/accounting-releases/$sha"
+                test -d "$root" && test ! -L "$root"
+                grep -Fx 'alembic_head=0020_breakfast_preselection' "$root/.release-manifest" >/dev/null
+              done
+              for url in http://127.0.0.1:8000/healthz http://127.0.0.1:8100/healthz http://127.0.0.1:8100/readyz http://127.0.0.1:8300/api/v1/ready http://127.0.0.1:8200/api/readyz https://staff.hiddenoasis.app/login; do
+                test "$(curl --silent --show-error --max-time 15 --output /dev/null --write-out '%{http_code}' "$url")" = 200
+              done
+              echo 'CURRENT_CODE_ONLY_RUNTIME_SCHEMA_FLAGS_AND_HEALTH_VERIFIED=true'
+            }
+
+            app=/opt/pos-cloud-online
+            old=75ada2b4304dcced74b7b35fdad3727c3e2384f7
+            new=7782111cf957c43078c6de307cfbb8e1a5357dcd
+            test -d "$app/.git"
+            runtime_guard "$old"
+            test -z "$(git -C "$app" status --porcelain)"
+            git -C "$app" fetch --no-tags origin main
+            test "$(git -C "$app" rev-parse origin/main)" = "$new"
+            test "$(git -C "$app" rev-parse "$old^{tree}")" = dc79efd3b1aacdf0a642462e31a2a1a9c7430853
+            test "$(git -C "$app" rev-parse "$new^{tree}")" = aabb7b0cc2f4ef764b90a17e366c41b2f450fb2b
+            git -C "$app" merge-base --is-ancestor "$old" "$new"
+            test -z "$(git -C "$app" diff --name-only "$old" "$new" -- backend/alembic deploy/systemd scripts/deploy-release.sh scripts/production-certify.sh scripts/deploy-target-gate.py)"
+            # A same-schema rollback is safe; require enough free space for native backup/build.
+            for path in "$app" /var/lib/hiddenoasis-pos /tmp; do
+              test "$(df -Pk "$path" | awk 'NR==2{print $4}')" -ge 2097152
+            done
+            work="$(mktemp -d /tmp/pos-enrollment-guard.XXXXXXXX)"
+            trap 'rm -rf "$work"' EXIT
+            sql() {
+              sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d "$1" -Atqc "BEGIN READ ONLY; $2; COMMIT;"
+            }
+            snapshot() {
+              # Hashes compared only inside a root-private shell. No account records or digests logged.
+              sql hiddenoasis_pos_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM (SELECT id,username,role,is_active,must_change_password FROM users) t"
+              sql hiddenoasis_pos_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM pos_user_staff_links t"
+              sql hiddenoasis_pos_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM (SELECT id,source_staff_id,employee_code,display_name,department,position,staff_role,is_active FROM staff_identities) t"
+              sql hiddenoasis_pos_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM user_roles t"
+              sql hiddenoasis_pos_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM user_permission_overrides t"
+              sql hiddenoasis_pos_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY key)::text,'[]')) FROM (SELECT key,value_json FROM system_settings WHERE key LIKE 'operational_role_access.%') t"
+              sql hiddenoasis_inventory_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM operations_stock_request_grants t"
+              sha256sum /etc/hiddenoasis/accounting-breakfast.env /etc/hiddenoasis/pos-breakfast.env /etc/hiddenoasis/operations.env /etc/hiddenoasis/inventory-backend.env /etc/hiddenoasis/inventory-frontend.env /etc/hiddenoasis/accounting-backend.env /etc/hiddenoasis/accounting-frontend.env /etc/hiddenoasis/pos-backend.env /etc/hiddenoasis/pos-frontend.env
+            }
+            consumption_guard() {
+              test "$(sql hiddenoasis_inventory_live "SELECT NOT EXISTS(SELECT 1 FROM pos_product_mappings WHERE is_active IS TRUE) AND NOT EXISTS(SELECT 1 FROM recipes WHERE status='approved') AND NOT EXISTS(SELECT 1 FROM stock_documents WHERE document_type IN ('pos_sale_consumption','pos_sale_reversal')) AND NOT EXISTS(SELECT 1 FROM pos_sale_events)")" = t
+            }
+            transport() {
+              # Compare existing generic transport configuration and scoped keys only privately.
+              /usr/bin/python3 - <<'PYENV'
+            import subprocess, hashlib
+            for unit in ('accounting-backend.service','pos-backend.service','pos-sync-worker.service'):
+                pid=subprocess.check_output(['systemctl','show','--property','MainPID','--value',unit]).strip()
+                assert int(pid)>0
+                data=open('/proc/'+pid.decode()+'/environ','rb').read().split(b'\0')
+                keys=(b'ACCOUNTING_POS_BREAKFAST_KEY',b'ACCOUNTING_POS_BREAKFAST_URL',b'INVENTORY_INTEGRATION_ENABLED',b'ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED',b'ACCOUNTING_BREAKFAST_POS_CATALOG_URL',b'POS_BREAKFAST_PRESELECTION_ENABLED',b'POS_BREAKFAST_DRINK_STATION')
+                values={}
+                for entry in data:
+                    key,sep,value=entry.partition(b'=')
+                    if sep and key in keys:
+                        assert key not in values
+                        values[key]=value
+                assert not any(key in values for key in keys[3:])
+                assert values.get(keys[0])
+                print(hashlib.sha256(repr(sorted(values.items())).encode()).hexdigest())
+            PYENV
+            }
+            consumption_guard
+            before="$(snapshot)"
+            transport_before="$(transport)"
+            test -n "$before" && test -n "$transport_before"
+            for file in scripts/deploy-release.sh scripts/production-certify.sh scripts/deploy-target-gate.py; do
+              git -C "$app" show "$new:$file" > "$work/$(basename "$file")"
+              test "$(git -C "$app" hash-object "$work/$(basename "$file")")" = "$(git -C "$app" rev-parse "$new:$file")"
+            done
+            chmod 0700 "$work"/*
+            evidence="/var/lib/hiddenoasis-pos/deploy-evidence/$new.txt"
+            test ! -e "$evidence" && test ! -L "$evidence"
+            if ! EXPECTED_COMMIT="$new" TARGET_ENVIRONMENT=production PUBLIC_BASE=https://pos.hiddenoasis.app ALLOW_ACCOUNTING_UNAVAILABLE=false CONFIRM_DEPLOY=YES CERTIFICATION_SCRIPT="$work/production-certify.sh" DEPLOY_TARGET_GATE_SCRIPT="$work/deploy-target-gate.py" bash "$work/deploy-release.sh"; then
+              # Native restore is same schema. Verify restoration, do not attempt a second release.
+              runtime_guard "$old"
+              after="$(snapshot)"
+              test "$after" = "$before"
+              transport_after="$(transport)"
+              test "$transport_after" = "$transport_before"
+              consumption_guard
+              echo POS_SAME_SCHEMA_ROLLBACK_VERIFIED=true
+              exit 1
+            fi
+            runtime_guard "$new"
+            test "$(git -C "$app" rev-parse HEAD^{tree})" = aabb7b0cc2f4ef764b90a17e366c41b2f450fb2b
+            after="$(snapshot)"
+              test "$after" = "$before"
+            transport_after="$(transport)"
+              test "$transport_after" = "$transport_before"
+            consumption_guard
+            test -f "$evidence" && test ! -L "$evidence"
+            for line in result=passed target_environment=production deployed_commit=$new previous_commit=$old backup=completed-before-deploy accounting_unavailable_accepted=false; do
+              grep -Fx "$line" "$evidence" >/dev/null
+            done
+            curl -fsS --max-time 15 http://127.0.0.1:8100/readyz | python3 -c 'import sys,json; assert json.load(sys.stdin)["sales_ready"] is True'
+            curl -fsS --max-time 15 http://127.0.0.1:8100/readyz/integrations | python3 -c 'import sys,json; assert json.load(sys.stdin)["integrations_ready"] is True'
+            for url in https://pos.hiddenoasis.app/login https://accounting.hiddenoasis.app/healthz https://inventory.hiddenoasis.app/api/v1/ready https://operations.hiddenoasis.app/api/readyz https://staff.hiddenoasis.app/login; do
+              curl -fLsS --max-time 25 "$url" -o /dev/null
+            done
+            echo POS_LINKED_STAFF_CODE_ONLY_RELEASE_VERIFIED=true
+            RELEASE
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then bash "$helper"; else sudo -n bash "$helper"; fi
