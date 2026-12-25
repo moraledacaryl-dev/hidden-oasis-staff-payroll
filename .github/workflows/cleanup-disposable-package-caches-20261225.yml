@@ -1,0 +1,182 @@
+name: Protected cleanup of two disposable package download caches only
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/cleanup-disposable-package-caches-20261225.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - name: Verify exact current runtime and clean only approved package caches
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 12m
+          script: |
+            set -euo pipefail
+            set +x
+            helper="$(mktemp /tmp/disposable-package-caches.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'CLEANUP'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            runtime_guard() {
+              test "$(readlink -f /opt/accounting-current)" = /opt/accounting-releases/1cc26ae3e6dd1d75faea8b8bbd08d27f70b1a639
+              test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = 2ff4a6bbb46f034589da78b447b3ac2b20617fdc
+              test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa
+              test "$(basename "$(readlink -f /opt/operations-command-center/current)")" = a703196f7d2e920f25e24a414f82ad0ef9290444
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0019_breakfast_entitlement
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0016_breakfast_reservation
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_inventory_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0042_request_departments
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc "BEGIN READ ONLY; SELECT to_regclass('public.breakfast_plan_slots') IS NOT NULL; COMMIT;")" = f
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc "BEGIN READ ONLY; SELECT to_regclass('public.breakfast_drink_tasks') IS NOT NULL; COMMIT;")" = f
+              for unit in accounting-backend accounting-frontend accounting-operations-outbox pos-backend pos-frontend pos-sync-worker hiddenoasis-inventory-backend operations-backend; do
+                test "$(systemctl is-active "$unit")" = active
+              done
+              for file in /etc/hiddenoasis/accounting-breakfast.env /etc/hiddenoasis/pos-breakfast.env; do
+                test -f "$file" && test ! -L "$file"
+                test "$(stat -c '%u:%a' "$file")" = 0:600
+                ! grep -Eq '^(ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED|ACCOUNTING_BREAKFAST_POS_CATALOG_URL|POS_BREAKFAST_PRESELECTION_ENABLED|POS_BREAKFAST_DRINK_STATION)=' "$file"
+              done
+              for sha in 125ee62278784dc4174a60a7edacf22b0c406d2c 564c215603d07d5db85abcf4635ef695d91676b1; do
+                root="/opt/accounting-releases/$sha"
+                test -d "$root" && test ! -L "$root"
+                grep -Fx 'alembic_head=0020_breakfast_preselection' "$root/.release-manifest" >/dev/null
+              done
+              for url in http://127.0.0.1:8000/healthz http://127.0.0.1:8100/healthz http://127.0.0.1:8100/readyz http://127.0.0.1:8300/api/v1/ready http://127.0.0.1:8200/api/readyz https://staff.hiddenoasis.app/login; do
+                test "$(curl --silent --show-error --max-time 15 --output /dev/null --write-out '%{http_code}' "$url")" = 200
+              done
+              echo 'CURRENT_OLD_RUNTIME_SCHEMA_FLAGS_AND_HEALTH_VERIFIED=true'
+            }
+            runtime_guard
+            set +e
+            /usr/bin/python3 - <<'PY'
+            import os,re,stat,shutil,subprocess,sys
+            from pathlib import Path
+            ROOTS=(Path('/root/.npm/_cacache'),Path('/root/.cache/pip'))
+            BACKUP=Path('/var/backups/hiddenoasis/accounting')
+            GIB=1024**3
+            TARGET=4*GIB+GIB//2
+            FLOOR=4*GIB
+            def need(condition,label):
+                if not condition:raise RuntimeError(label)
+            def free():
+                v=os.statvfs(BACKUP)
+                return v.f_bavail*v.f_frsize
+            def directory_guard(path,dev):
+                st=path.lstat()
+                need(stat.S_ISDIR(st.st_mode) and not path.is_symlink(),'NOT_REAL_DIRECTORY')
+                need(st.st_uid==0 and not st.st_mode&0o022,'UNSAFE_CACHE_OWNER_OR_MODE')
+                need(st.st_dev==dev,'CACHE_NOT_ON_BACKUP_FS')
+                need(path.resolve()==path,'SYMLINK_ANCESTOR')
+                return st
+            def mounts():
+                raw=Path('/proc/self/mountinfo').read_text()
+                return [re.sub(r'\\([0-7]{3})',lambda m:chr(int(m.group(1),8)),s.split()[4]) for s in raw.splitlines()]
+            def within(value,root):
+                target=str(root)
+                return value==target or value.startswith(target+'/')
+            def inspect_tree(path,dev):
+                for mount in mounts():
+                    need(not within(mount,path),'CACHE_MOUNTPOINT_PRESENT')
+                directory_guard(path,dev)
+                for cur,dirs,files in os.walk(path,followlinks=False):
+                    for name in dirs+files:
+                        child=Path(cur)/name
+                        st=child.lstat()
+                        need(st.st_dev==dev,'CACHE_MOUNT_CROSSING')
+                        need(st.st_uid==0 and not st.st_mode&0o022,'UNSAFE_CACHE_ENTRY_OWNER_OR_MODE')
+                        need(stat.S_ISDIR(st.st_mode) or (stat.S_ISREG(st.st_mode) and st.st_nlink==1),'CACHE_LINK_OR_SPECIAL_FILE')
+            def processes_clear():
+                # Never enumerate or log process command lines, user data or FD targets.
+                for proc in Path('/proc').iterdir():
+                    if not proc.name.isdigit():continue
+                    try:
+                        name=(proc/'comm').read_text().strip().lower().split()[0]
+                        need(not name.startswith(('npm','npx','pip','yarn','pnpm','corepack','apt','dpkg')),'PACKAGE_TOOL_ACTIVE')
+                        candidates=[proc/'cwd',*list((proc/'fd').iterdir())]
+                        for fd in candidates:
+                            try:value=os.readlink(fd)
+                            except FileNotFoundError:continue
+                            need(not any(within(value.removesuffix(' (deleted)'),root) for root in ROOTS),'CACHE_IN_ACTIVE_USE')
+                    except FileNotFoundError:continue
+                    except ProcessLookupError:continue
+            def allocated(path):
+                return int(subprocess.check_output(['du','-x','-s','-B1','--',str(path)],text=True).split()[0])
+            try:
+                need(os.geteuid()==0,'ROOT_REQUIRED')
+                need(shutil.rmtree.avoids_symlink_attacks,'SAFE_FD_TREE_REMOVAL_REQUIRED')
+                device=BACKUP.stat().st_dev
+                initial=free()
+                print('CACHE_CLEANUP_FREE_BYTES_BEFORE='+str(initial),flush=True)
+                if initial>=TARGET:
+                    print('CACHE_CLEANUP_NOT_NEEDED=true',flush=True)
+                    sys.exit(0)
+                snapshots={}
+                for path in ROOTS:
+                    if not path.exists():
+                        need(not path.is_symlink(),'CACHE_ROOT_SYMLINK')
+                        continue
+                    snapshots[path]=directory_guard(path,device)
+                    inspect_tree(path,device)
+                processes_clear()
+                sizes={path:allocated(path) for path in snapshots}
+                print('CACHE_REGENERATABLE_ALLOCATED_BYTES='+str(sum(sizes.values())),flush=True)
+                need(initial+sum(sizes.values())>=TARGET,'INSUFFICIENT_PROJECTED_CAPACITY_NO_DELETION')
+                # Audit the entire allowlist before touching any files; do not remove its roots.
+                for path,old in snapshots.items():
+                    processes_clear()
+                    current=directory_guard(path,device)
+                    need((current.st_dev,current.st_ino,current.st_uid,current.st_gid,stat.S_IMODE(current.st_mode))==(old.st_dev,old.st_ino,old.st_uid,old.st_gid,stat.S_IMODE(old.st_mode)),'CACHE_ROOT_CHANGED')
+                    inspect_tree(path,device)
+                    for entry in path.iterdir():
+                        st=entry.lstat()
+                        need(st.st_dev==device and st.st_uid==0,'CACHE_ENTRY_CHANGED')
+                        if stat.S_ISDIR(st.st_mode):shutil.rmtree(entry)
+                        elif stat.S_ISREG(st.st_mode) and st.st_nlink==1:entry.unlink()
+                        else:raise RuntimeError('CACHE_ENTRY_CHANGED')
+                    os.utime(path,ns=(old.st_atime_ns,old.st_mtime_ns),follow_symlinks=False)
+                    after=directory_guard(path,device)
+                    need((after.st_dev,after.st_ino,after.st_uid,after.st_gid,stat.S_IMODE(after.st_mode))==(old.st_dev,old.st_ino,old.st_uid,old.st_gid,stat.S_IMODE(old.st_mode)),'CACHE_ROOT_METADATA_CHANGED')
+                final=free()
+                print('CACHE_CLEANUP_FREE_BYTES_AFTER='+str(final),flush=True)
+                print('CACHE_CLEANUP_BYTES_FREED='+str(final-initial),flush=True)
+                need(final>=FLOOR,'BACKUP_GUARD_STILL_BLOCKED')
+                print('BACKUP_MINIMUM_FREE_SPACE_VERIFIED=true',flush=True)
+            except RuntimeError as e:
+                # Only controlled guard labels are logged; never path names or contents.
+                print('CACHE_CLEANUP_STOPPED='+str(e),file=sys.stderr,flush=True)
+                sys.exit(1)
+            except Exception:
+                print('CACHE_CLEANUP_STOPPED=UNEXPECTED_GUARD_OR_FILESYSTEM_ERROR',file=sys.stderr,flush=True)
+                sys.exit(1)
+            PY
+            rc=$?
+            set -e
+            runtime_guard
+            test "$rc" = 0
+            echo 'DISPOSABLE_CACHE_CLEANUP_VERIFIED_NO_DEPLOYMENT=true'
+            CLEANUP
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then bash "$helper"; else sudo -n bash "$helper"; fi
