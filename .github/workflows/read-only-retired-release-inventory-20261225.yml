@@ -1,0 +1,202 @@
+name: Protected read-only retired release inventory
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/read-only-retired-release-inventory-20261225.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  census:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - name: Inventory immutable deployment releases without deletion
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 12m
+          script: |
+            set -euo pipefail
+            set +x
+            helper="$(mktemp /tmp/retired-release-census.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'CENSUS'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            runtime_guard() {
+              test "$(readlink -f /opt/accounting-current)" = /opt/accounting-releases/1cc26ae3e6dd1d75faea8b8bbd08d27f70b1a639
+              test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = 2ff4a6bbb46f034589da78b447b3ac2b20617fdc
+              test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa
+              test "$(basename "$(readlink -f /opt/operations-command-center/current)")" = a703196f7d2e920f25e24a414f82ad0ef9290444
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0019_breakfast_entitlement
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0016_breakfast_reservation
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_inventory_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0042_request_departments
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc "BEGIN READ ONLY; SELECT to_regclass('public.breakfast_plan_slots') IS NOT NULL; COMMIT;")" = f
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc "BEGIN READ ONLY; SELECT to_regclass('public.breakfast_drink_tasks') IS NOT NULL; COMMIT;")" = f
+              for unit in accounting-backend accounting-frontend accounting-operations-outbox pos-backend pos-frontend pos-sync-worker hiddenoasis-inventory-backend operations-backend; do
+                test "$(systemctl is-active "$unit")" = active
+              done
+              for file in /etc/hiddenoasis/accounting-breakfast.env /etc/hiddenoasis/pos-breakfast.env; do
+                test -f "$file" && test ! -L "$file"
+                test "$(stat -c '%u:%a' "$file")" = 0:600
+                ! grep -Eq '^(ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED|ACCOUNTING_BREAKFAST_POS_CATALOG_URL|POS_BREAKFAST_PRESELECTION_ENABLED|POS_BREAKFAST_DRINK_STATION)=' "$file"
+              done
+              for sha in 125ee62278784dc4174a60a7edacf22b0c406d2c 564c215603d07d5db85abcf4635ef695d91676b1; do
+                root="/opt/accounting-releases/$sha"
+                test -d "$root" && test ! -L "$root"
+                grep -Fx 'alembic_head=0020_breakfast_preselection' "$root/.release-manifest" >/dev/null
+              done
+              for url in http://127.0.0.1:8000/healthz http://127.0.0.1:8100/healthz http://127.0.0.1:8100/readyz http://127.0.0.1:8300/api/v1/ready http://127.0.0.1:8200/api/readyz https://staff.hiddenoasis.app/login; do
+                test "$(curl --silent --show-error --max-time 15 --output /dev/null --write-out '%{http_code}' "$url")" = 200
+              done
+              echo 'CURRENT_OLD_RUNTIME_SCHEMA_FLAGS_AND_HEALTH_VERIFIED=true'
+            }
+            runtime_guard
+            /usr/bin/python3 - <<'PY'
+            import os,re,stat,json,subprocess,time
+            from pathlib import Path
+            backup=Path('/var/backups/hiddenoasis/accounting')
+            dev=backup.stat().st_dev
+            free=os.statvfs(backup)
+            print('FREE_BYTES='+str(free.f_bavail*free.f_frsize),flush=True)
+            # Accounting, Operations and Staff use immutable release roots.
+            # POS and Inventory currently use in-place checkout; test only
+            # their exact sibling releases directory, if present, as unverified.
+            apps={
+                'accounting':(Path('/opt/accounting-releases'),Path('/opt/accounting-current'),Path('/opt/accounting-program-online')),
+                'operations':(Path('/opt/operations-command-center/releases'),Path('/opt/operations-command-center/current'),Path('/root/repos/operations-command-center')),
+                'staff':(Path('/opt/hiddenoasis/staff-payroll/releases'),Path('/opt/hiddenoasis/staff-payroll/current'),Path('/root/repos/hidden-oasis-staff-payroll')),
+                'pos':(Path('/opt/pos-cloud-online/releases'),None,Path('/opt/pos-cloud-online')),
+                'inventory':(Path('/opt/inventory-procurement-online/releases'),None,Path('/opt/inventory-procurement-online')),
+            }
+            keep={
+                'accounting':{'1cc26ae3e6dd1d75faea8b8bbd08d27f70b1a639','125ee62278784dc4174a60a7edacf22b0c406d2c','564c215603d07d5db85abcf4635ef695d91676b1'},
+                'operations':{'a703196f7d2e920f25e24a414f82ad0ef9290444'},
+                'staff':{'0065bb23359dca340f1cd354b1cfeb83686ce0c4'},
+                'pos':{'2ff4a6bbb46f034589da78b447b3ac2b20617fdc','75ada2b4304dcced74b7b35fdad3727c3e2384f7','fecc355b1790c5d35ee90b0a74291fd514ce603c'},
+                'inventory':{'2981f7f73160302638201df3f7574c234989f5aa'},
+            }
+            # Only read process path references; never log raw paths,
+            # PIDs, command lines, environment, file names or contents.
+            refs=[]
+            unreadable=0
+            for proc in Path('/proc').iterdir():
+                if not proc.name.isdigit():continue
+                try:
+                    for fd in [proc/'cwd',proc/'exe',proc/'root',*list((proc/'fd').iterdir())]:
+                        try:refs.append(os.readlink(fd).removesuffix(' (deleted)'))
+                        except (FileNotFoundError,ProcessLookupError):pass
+                        except PermissionError:unreadable+=1
+                    try:
+                        for row in (proc/'maps').read_text(errors='replace').splitlines():
+                            fields=row.split(None,5)
+                            if len(fields)==6 and fields[5].startswith('/'):refs.append(fields[5].removesuffix(' (deleted)'))
+                    except (FileNotFoundError,ProcessLookupError):pass
+                    except PermissionError:unreadable+=1
+                except (FileNotFoundError,ProcessLookupError):pass
+                except PermissionError:unreadable+=1
+            # Relevant known installed unit WorkingDirectory only; resolve
+            # symlinks to references without displaying any details.
+            units=('accounting-backend','accounting-frontend','accounting-operations-outbox','accounting-beds24-reconcile','accounting-backup','pos-backend','pos-frontend','pos-sync-worker','hiddenoasis-inventory-backend','operations-backend','operations-frontend','operations-guide-reminders','staff-payroll-api','staff-payroll-web','hiddenoasis-staff-integration-worker')
+            unit_refs=[]
+            for unit in units:
+                r=subprocess.run(['systemctl','show',unit,'--property=WorkingDirectory','--value'],capture_output=True,text=True)
+                p=r.stdout.strip()
+                if r.returncode==0 and p.startswith('/'):unit_refs.append(os.path.realpath(p))
+            print('UNREADABLE_PROCESS_REFS='+str(unreadable),flush=True)
+            def nonempty_metadata(path):
+                # Do not read data or list names; existence of any entry
+                # is a conservative veto, including any symlink.
+                if path.is_symlink():return True
+                try:
+                    if path.is_dir():return next(path.iterdir(),None) is not None
+                    return path.exists()
+                except OSError:return True
+            def manifest_info(app,path,sha):
+                if app=='accounting':
+                    f=path/'.release-manifest'
+                    if not f.is_file() or f.is_symlink():return False,'unknown'
+                    fields={}
+                    for ln in f.read_text().splitlines():
+                        k,_,v=ln.partition('=')
+                        if k in ('release_sha','alembic_head'):fields[k]=v
+                    version=fields.get('alembic_head','unknown')
+                    return fields.get('release_sha')==sha,version if re.fullmatch(r'[A-Za-z0-9_,.-]{1,100}',version) else 'unknown'
+                if app=='operations':
+                    f=path/'release-manifest.json'
+                    if not f.is_file() or f.is_symlink():return False,'unknown'
+                    data=json.loads(f.read_text())
+                    version=data.get('migration_head','unknown')
+                    return data.get('release_sha')==sha,version if isinstance(version,str) and re.fullmatch(r'[A-Za-z0-9_,.-]{1,100}',version) else 'unknown'
+                # Staff archive staging has no common version manifest;
+                # require canonical source and verification in subsequent review.
+                return False,'unknown'
+            for app,(root,current,source) in apps.items():
+                if not root.is_dir() or root.is_symlink():
+                    print('APP '+app+' immutable_root_absent_or_unverified',flush=True); continue
+                active=current.resolve() if current and current.exists() else None
+                entries=[]
+                unknown=0
+                for p in root.iterdir():
+                    if p.is_symlink() or not p.is_dir() or not re.fullmatch(r'[0-9a-f]{40}',p.name):unknown+=1;continue
+                    entries.append(p)
+                newest=sorted(entries,key=lambda p:p.stat().st_mtime,reverse=True)
+                # Staff source defaults to current plus newest two; keep at
+                # least three also for other apps pending rollback review.
+                latest_noncurrent=[p for p in newest if p!=active and p.name not in keep[app]][:2]
+                linked=set()
+                for base in (root.parent,root):
+                    for l in base.iterdir():
+                        if l.is_symlink():
+                            try:linked.add(l.resolve(strict=True))
+                            except OSError:pass
+                print('APP '+app+' full_sha_releases='+str(len(entries))+' excluded_unknown_entries='+str(unknown),flush=True)
+                for p in newest:
+                    try:
+                        sha=p.name; st=p.stat(); s=str(p)
+                        size=int(subprocess.check_output(['du','-x','-s','-B1','--',s],text=True,stderr=subprocess.DEVNULL).split()[0])
+                        age=int(max(0,time.time()-st.st_mtime)//86400)
+                        nrefs=sum(q==s or q.startswith(s+'/') for q in refs)
+                        nunit=sum(q==s or q.startswith(s+'/') for q in unit_refs)
+                        linked_ref=p in linked
+                        identity,schema=manifest_info(app,p,sha)
+                        # No data names or contents read. Exclude known
+                        # business-data locations if present/nonempty.
+                        data_veto=any(nonempty_metadata(p/k) for k in ('data','uploads','backend/data','backend/uploads','storage','backups','db'))
+                        source_ref=False
+                        if source and source.is_dir():
+                            source_ref=subprocess.run(['git','-C',str(source),'cat-file','-e',sha+'^{commit}'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
+                        if p==active or sha in keep[app]:status='PROTECTED_EXACT_CURRENT_PENDING_OR_COMPAT'
+                        elif p in latest_noncurrent:status='PROTECTED_RECENT_FALLBACK'
+                        elif linked_ref or nrefs or nunit or unreadable:status='PROTECTED_ACTIVE_OR_UNKNOWN_REFERENCE'
+                        elif data_veto:status='PROTECTED_POSSIBLE_DATA'
+                        elif st.st_dev!=dev:status='OTHER_FS_NO_CAPACITY_BENEFIT'
+                        elif app in ('pos','inventory'):status='PROTECTED_UNVERIFIED_RELEASE_ROOT'
+                        else:status='OLDER_UNREFERENCED_REVIEW_ONLY'
+                        print('RELEASE '+app+' sha='+sha+' bytes='+str(size)+' age_days='+str(age)+' same_fs='+str(st.st_dev==dev).lower()+' open_references='+str(nrefs)+' known_unit_references='+str(nunit)+' symlink_ref='+str(linked_ref).lower()+' manifest_identity='+str(identity).lower()+' schema='+schema+' source_commit_exists='+str(source_ref).lower()+' possible_data='+str(data_veto).lower()+' status='+status,flush=True)
+                    except (OSError,ValueError,subprocess.SubprocessError):
+                        print('RELEASE '+app+' sha='+p.name+' measurement_unavailable PROTECTED',flush=True)
+            print('READ_ONLY_RELEASE_INVENTORY_COMPLETE=true',flush=True)
+            PY
+            runtime_guard
+            CENSUS
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then bash "$helper"; else sudo -n bash "$helper"; fi
