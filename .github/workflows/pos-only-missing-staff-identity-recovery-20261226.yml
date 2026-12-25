@@ -1,0 +1,278 @@
+name: Protected POS-only canonical employee identity recovery
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/pos-only-missing-staff-identity-recovery-20261226.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - name: Enqueue missing active identities for POS only on exact runtime
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 12m
+          script: |
+            set -euo pipefail
+            set +x
+            helper="$(mktemp /tmp/pos-only-identity-recovery.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'DIAGNOSTIC'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            runtime_guard() {
+              test "$(readlink -f /opt/accounting-current)" = /opt/accounting-releases/564c215603d07d5db85abcf4635ef695d91676b1
+              test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = 75ada2b4304dcced74b7b35fdad3727c3e2384f7
+              test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa
+              test "$(basename "$(readlink -f /opt/operations-command-center/current)")" = a703196f7d2e920f25e24a414f82ad0ef9290444
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0020_breakfast_preselection
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0017_breakfast_drink_task
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_inventory_live -Atqc 'BEGIN READ ONLY; SELECT version_num FROM alembic_version; COMMIT;')" = 0042_request_departments
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc "BEGIN READ ONLY; SELECT to_regclass('public.breakfast_plan_slots') IS NOT NULL; COMMIT;")" = t
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc "BEGIN READ ONLY; SELECT to_regclass('public.breakfast_drink_tasks') IS NOT NULL; COMMIT;")" = t
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_erp_live -Atqc 'BEGIN READ ONLY; SELECT COUNT(*) FROM breakfast_plan_slots; COMMIT;')" = 0
+              test "$(sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d hiddenoasis_pos_live -Atqc 'BEGIN READ ONLY; SELECT COUNT(*) FROM breakfast_drink_tasks; COMMIT;')" = 0
+              for unit in accounting-backend accounting-frontend accounting-operations-outbox pos-backend pos-frontend pos-sync-worker hiddenoasis-inventory-backend operations-backend; do
+                test "$(systemctl is-active "$unit")" = active
+              done
+              for file in /etc/hiddenoasis/accounting-breakfast.env /etc/hiddenoasis/pos-breakfast.env; do
+                test -f "$file" && test ! -L "$file"
+                test "$(stat -c '%u:%a' "$file")" = 0:600
+                ! grep -Eq '^(ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED|ACCOUNTING_BREAKFAST_POS_CATALOG_URL|POS_BREAKFAST_PRESELECTION_ENABLED|POS_BREAKFAST_DRINK_STATION)=' "$file"
+              done
+              for sha in 125ee62278784dc4174a60a7edacf22b0c406d2c 564c215603d07d5db85abcf4635ef695d91676b1; do
+                root="/opt/accounting-releases/$sha"
+                test -d "$root" && test ! -L "$root"
+                grep -Fx 'alembic_head=0020_breakfast_preselection' "$root/.release-manifest" >/dev/null
+              done
+              for url in http://127.0.0.1:8000/healthz http://127.0.0.1:8100/healthz http://127.0.0.1:8100/readyz http://127.0.0.1:8300/api/v1/ready http://127.0.0.1:8200/api/readyz https://staff.hiddenoasis.app/login; do
+                test "$(curl --silent --show-error --max-time 15 --output /dev/null --write-out '%{http_code}' "$url")" = 200
+              done
+              echo 'CURRENT_CODE_ONLY_RUNTIME_SCHEMA_FLAGS_AND_HEALTH_VERIFIED=true'
+            }
+            runtime_guard
+            /usr/bin/python3 - <<'PY'
+            import json, os, sqlite3, subprocess
+            from collections import Counter
+            from pathlib import Path
+            from urllib.parse import quote, urlsplit
+            
+            STAFF_LIVE='0065bb23359dca340f1cd354b1cfeb83686ce0c4'
+            POS_LIVE='75ada2b4304dcced74b7b35fdad3727c3e2384f7'
+            KNOWN={'Pending','Processing','Retry','Completed','Dead Letter'}
+            ALLOWED_STATUS={'Active','Inactive','Separated','Terminated'}
+            
+            class Guard(RuntimeError): pass
+            
+            def need(ok,label):
+                if not ok: raise Guard(label)
+            
+            def command(*args,stdin=None):
+                return subprocess.run(args,input=stdin,text=True,capture_output=True,check=True).stdout.strip()
+            
+            def selected_env(unit,keys):
+                pid=int(command('systemctl','show',unit,'--property=MainPID','--value'))
+                need(pid>0,'EXPECTED_SERVICE_INACTIVE')
+                wanted={k.encode() for k in keys}; result={}
+                for item in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0'):
+                    key,sep,val=item.partition(b'=')
+                    if sep and key in wanted: result[key.decode()]=val.decode('utf-8')
+                return result
+            
+            def clean_url(url):
+                v=urlsplit(url)
+                return not (v.username or v.password or v.query or v.fragment) and ((v.scheme,v.hostname,v.port or 443)==('https','pos.hiddenoasis.app',443) or (v.scheme,v.hostname,v.port)==('http','127.0.0.1',8100)) and not v.path.rstrip('/')
+            
+            def flag(v): return v.strip().lower() in ('true','1','yes','on')
+            def lit(v): return "'"+v.replace("'","''")+"'"
+            
+            def aggregate(employees,identities,users,events):
+                ids={int(r['id']) for r in employees}; codes={r['employee_code'] for r in employees}
+                need(len(ids)==len(codes)==len(employees),'CANONICAL_ID_CODE_COLLISION')
+                out=Counter()
+                for e in employees:
+                    sid,code=int(e['id']),e['employee_code']
+                    rel=[r for r in identities if int(r['source_staff_id'])==sid or r['employee_code']==code]
+                    exact=[r for r in rel if int(r['source_staff_id'])==sid and r['employee_code']==code]
+                    if len(rel)!=len(exact) or len(exact)>1: out['identity_collision']+=1
+                    elif not exact: out['identity_missing']+=1
+                    else:
+                        r=exact[0];out['identity_exact']+=1
+                        if not r['is_active']: out['identity_stale_inactive']+=1
+                        if r['display_name'].strip()!=e['full_name'].strip():out['identity_name_mismatch']+=1
+                        if r['linked_user_id'] is not None:out['identity_linked']+=1
+                    same=[u for u in users if (u['full_name'] or '').strip().casefold()==e['full_name'].strip().casefold()]
+                    if any(not any(r['linked_user_id']==u['id'] for r in exact) for u in same):out['local_unlinked_name_collision']+=1
+                b={sid:[] for sid in ids}
+                for ev in events:
+                    if int(ev['source_id']) in b:b[int(ev['source_id'])].append(ev['status'])
+                out['active_canonical']=len(employees);out['with_pos_event']=sum(bool(v) for v in b.values());out['no_pos_event']=sum(not v for v in b.values())
+                for k in ('identity_missing','identity_exact','identity_collision','identity_stale_inactive','identity_name_mismatch','identity_linked','local_unlinked_name_collision'):out.setdefault(k,0)
+                status=Counter(s if s in KNOWN else 'Unknown' for v in b.values() for s in v)
+                return dict(out),dict(status)
+            
+            def summarize(result,status):
+                return {
+                    'canonical_roster_present':bool(result['active_canonical']),
+                    'all_active_identities_present':result['identity_exact']==result['active_canonical'] and result['identity_collision']==0,
+                    'any_identity_missing':bool(result['identity_missing']),
+                    'any_identity_collision':bool(result['identity_collision']),
+                    'any_stale_identity':bool(result['identity_stale_inactive'] or result['identity_name_mismatch']),
+                    'any_linked_identity':bool(result['identity_linked']),
+                    'any_unlinked_name_collision':bool(result['local_unlinked_name_collision']),
+                    'any_missing_pos_event':bool(result['no_pos_event']),
+                    'eligible_pending_retry_present':bool(status.get('Pending',0) or status.get('Retry',0)),
+                    'completed_event_present':bool(status.get('Completed',0)),
+                    'dead_letter_present':bool(status.get('Dead Letter',0)),
+                    'processing_present':bool(status.get('Processing',0)),
+                    'unknown_event_status_present':bool(status.get('Unknown',0)),
+                }
+            
+            import grp
+            import pwd
+            import sys
+            from contextlib import contextmanager
+            from datetime import datetime
+            
+            SOURCE='hidden_oasis_staff_payroll'
+            STAFF_ROOT=Path('/opt/hiddenoasis/staff-payroll/current')
+            
+            @contextmanager
+            def service_identity(uid,gid):
+                old_uid,old_gid=os.geteuid(),os.getegid()
+                need(old_uid==0,'ROOT_REQUIRED')
+                os.setegid(gid)
+                os.seteuid(uid)
+                try:
+                    yield
+                finally:
+                    os.seteuid(old_uid)
+                    os.setegid(old_gid)
+            
+            def read_pos(active):
+                ids=','.join(str(int(r['id'])) for r in active)
+                codes=','.join(lit(r['employee_code']) for r in active)
+                names=','.join(lit(r['full_name'].strip().lower()) for r in active)
+                sql=f"""BEGIN READ ONLY; SET LOCAL standard_conforming_strings=on;
+                SELECT json_build_object('identities',COALESCE((SELECT json_agg(json_build_object('source_staff_id',s.source_staff_id,'employee_code',s.employee_code,'display_name',s.display_name,'is_active',s.is_active,'department',s.department,'position',s.position,'staff_role',s.staff_role,'primary_department',s.primary_department,'linked_user_id',l.user_id)) FROM staff_identities s LEFT JOIN pos_user_staff_links l ON l.staff_identity_id=s.id WHERE s.source_staff_id IN ({ids}) OR s.employee_code IN ({codes})),'[]'::json),'local_users',COALESCE((SELECT json_agg(json_build_object('id',id,'full_name',full_name)) FROM users WHERE lower(trim(full_name)) IN ({names})),'[]'::json));
+                COMMIT;"""
+                return json.loads(command('sudo','-u','postgres','psql','-X','-q','-v','ON_ERROR_STOP=1','-d','hiddenoasis_pos_live','-At',stdin=sql))
+            
+            def validate_snapshot(active,obs):
+                result,_=aggregate(active,obs['identities'],obs['local_users'],[])
+                need(not any(result[k] for k in ['identity_collision','identity_stale_inactive','identity_name_mismatch','local_unlinked_name_collision']),'IDENTITY_COLLISION_OR_STALE')
+                indexed={int(r['id']):r for r in active}
+                for row in obs['identities']:
+                    source=indexed[int(row['source_staff_id'])]
+                    norm=lambda v:str(v or '').strip()
+                    need(all(norm(row.get(k))==norm(source.get(v)) for k,v in [('department','department'),('position','position'),('staff_role','employment_type'),('primary_department','department')]),'PRESENT_IDENTITY_ROLE_DRIFT')
+            
+            def enqueue_missing(conn,read_snapshot,enqueue_event,now_iso):
+                need(not conn.in_transaction,'EXPECTED_IDLE_TRANSACTION')
+                conn.row_factory=sqlite3.Row
+                conn.execute('BEGIN IMMEDIATE')
+                try:
+                    rows=[dict(x) for x in conn.execute('SELECT id,employee_code,full_name,department,position,employment_type,status,updated_at FROM employees')]
+                    need(all(x['status'] in ALLOWED_STATUS for x in rows),'UNRECOGNIZED_EMPLOYMENT_STATUS')
+                    active=[x for x in rows if x['status']=='Active']
+                    need(bool(active) and all(x['employee_code'] and x['full_name'] and x['updated_at'] and x['employee_code']==x['employee_code'].strip() and x['full_name']==x['full_name'].strip() for x in active),'INVALID_ACTIVE_CANONICAL_IDENTITY')
+                    need(len({x['id'] for x in active})==len(active)==len({x['employee_code'].casefold() for x in active}),'CANONICAL_ID_CODE_COLLISION')
+                    obs=read_snapshot(active)
+                    validate_snapshot(active,obs)
+                    present={int(x['source_staff_id']) for x in obs['identities']}
+                    pending=False; inserted=[]
+                    before=conn.total_changes
+                    for r in active:
+                        eid=int(r['id'])
+                        if eid in present: continue
+                        version=str(r['updated_at']).replace(' ','T')
+                        try: datetime.fromisoformat(version.replace('Z','+00:00'))
+                        except ValueError: raise Guard('CANONICAL_REVISION_INVALID') from None
+                        ext=f'employee-sync:{eid}:{version}:pos-recovery-v1'
+                        employee=dict(employee_code=r['employee_code'],display_name=r['full_name'],department=r['department'],position=r['position'],role=r['employment_type'],active=True,primary_department=r['department'],source_staff_id=eid)
+                        prior=[dict(x) for x in conn.execute('SELECT id,external_id,status,payload_json FROM integration_outbox WHERE destination=? AND event_type=? AND external_source=? AND source_type=? AND source_id=?',('pos','employee.sync',SOURCE,'Employee',eid))]
+                        if prior:
+                            need(len(prior)==1 and prior[0]['external_id']==ext and prior[0]['status'] in {'Pending','Processing','Retry'},'MISSING_IDENTITY_HAS_EXISTING_OUTBOX_HISTORY')
+                            old=json.loads(prior[0]['payload_json'])
+                            need(old['external_id']==ext and old['payload']=={'employees':[employee]} and old['external_source']==SOURCE and old['event_type']=='employee.sync' and old['source_record_id']==eid and old['source_record_type']=='Employee' and old['schema_version']=='2026-06-v1','PENDING_RECOVERY_ENVELOPE_MISMATCH')
+                            pending=True; continue
+                        need(conn.execute('SELECT 1 FROM integration_outbox WHERE destination=? AND external_source=? AND external_id=?',('pos',SOURCE,ext)).fetchone() is None,'RECOVERY_EVENT_COLLISION')
+                        envelope=dict(external_source=SOURCE,external_id=ext,event_type='employee.sync',source_record_type='Employee',source_record_id=eid,generated_at=now_iso(),schema_version='2026-06-v1',payload={'employees':[employee]})
+                        ident=enqueue_event(conn,destination='pos',event_type='employee.sync',external_source=SOURCE,external_id=ext,source_type='Employee',source_id=eid,payload=envelope,schema_ready=True)
+                        got=conn.execute('SELECT destination,event_type,external_source,external_id,source_type,source_id,status,attempt_count,payload_json FROM integration_outbox WHERE id=?',(ident,)).fetchone()
+                        need(list(got)[:-1]==['pos','employee.sync',SOURCE,ext,'Employee',eid,'Pending',0] and json.loads(got['payload_json'])==envelope,'ENQUEUE_VERIFICATION_FAILED')
+                        inserted.append(ident)
+                    need(conn.total_changes-before==len(inserted),'UNEXPECTED_TRANSACTION_WRITES')
+                    conn.commit()
+                    return {'safe_enqueue_complete':True,'new_events_enqueued':bool(inserted),'existing_recovery_in_progress':pending,'nothing_missing':all(int(r['id']) in present for r in active)}
+                except BaseException:
+                    conn.rollback()
+                    raise
+            
+            def main():
+                need(os.geteuid()==0,'ROOT_REQUIRED')
+                need(STAFF_ROOT.resolve()==Path('/opt/hiddenoasis/staff-payroll/releases')/STAFF_LIVE,'STAFF_RUNTIME_DRIFT')
+                need(command('git','-C','/opt/pos-cloud-online','rev-parse','HEAD')==POS_LIVE,'POS_RUNTIME_DRIFT')
+                worker='hiddenoasis-staff-integration-worker.service'
+                api='staff-payroll-api.service'
+                uid=pwd.getpwnam('staff-payroll').pw_uid; gid=grp.getgrnam('staff-payroll').gr_gid
+                for unit in (worker,api):
+                    pid=int(command('systemctl','show',unit,'--property=MainPID','--value'))
+                    pid_stat=Path(f'/proc/{pid}').stat()
+                    need(pid>0 and pid_stat.st_uid==uid and pid_stat.st_gid==gid,'STAFF_SERVICE_IDENTITY_DRIFT')
+                w=selected_env(worker,{'STAFF_PAYROLL_DB_PATH','STAFF_PAYROLL_POS_SYNC_URL','STAFF_PAYROLL_POS_SYNC_TOKEN','STAFF_PAYROLL_INTEGRATION_ACTIVATION_ENABLED'})
+                a=selected_env(api,{'STAFF_PAYROLL_DB_PATH'})
+                p=selected_env('pos-backend.service',{'STAFF_INTEGRATION_ENABLED','STAFF_INTEGRATION_KEY'})
+                db=Path(w['STAFF_PAYROLL_DB_PATH']).resolve(strict=True)
+                need(db.is_file() and db==Path(a['STAFF_PAYROLL_DB_PATH']).resolve(strict=True) and db.is_relative_to(Path('/var/lib/hiddenoasis/staff-payroll')),'STAFF_DATABASE_SCOPE_MISMATCH')
+                url=w.get('STAFF_PAYROLL_POS_SYNC_URL',''); token=w.get('STAFF_PAYROLL_POS_SYNC_TOKEN',''); receiver=p.get('STAFF_INTEGRATION_KEY','')
+                need(w.get('STAFF_PAYROLL_INTEGRATION_ACTIVATION_ENABLED','').strip().lower()=='true' and clean_url(url) and token and receiver and token==receiver and flag(p.get('STAFF_INTEGRATION_ENABLED','')),'SCOPED_INTEGRATION_NOT_READY')
+                sys.path.insert(0,str(STAFF_ROOT))
+                from core import integration_outbox
+                need(Path(integration_outbox.__file__).resolve()==STAFF_ROOT.resolve()/'core/integration_outbox.py','STAFF_SOURCE_MODULE_DRIFT')
+                def snapshot(active):
+                    # Keep the Staff transaction locked, briefly restore root only for
+                    # read-only PostgreSQL. Staff DB I/O remains the service user's.
+                    os.seteuid(0); os.setegid(0)
+                    try: return read_pos(active)
+                    finally: os.setegid(gid); os.seteuid(uid)
+                with service_identity(uid,gid):
+                    con=sqlite3.connect('file:'+quote(str(db),safe='/')+'?mode=rw',uri=True,timeout=15)
+                    try:
+                        con.execute('PRAGMA foreign_keys=ON')
+                        result=enqueue_missing(con,snapshot,integration_outbox.enqueue_event,integration_outbox.now_iso)
+                    finally: con.close()
+                print('POS_IDENTITY_RECOVERY='+json.dumps(result,sort_keys=True),flush=True)
+            
+            if __name__=='__main__':
+                try: main()
+                except Guard as exc:
+                    print('POS_IDENTITY_RECOVERY_STOPPED='+str(exc),flush=True);raise SystemExit(1)
+                except Exception:
+                    print('POS_IDENTITY_RECOVERY_STOPPED=UNEXPECTED_ERROR',flush=True);raise SystemExit(1)
+            PY
+            runtime_guard
+            DIAGNOSTIC
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then bash "$helper"; else sudo -n bash "$helper"; fi
