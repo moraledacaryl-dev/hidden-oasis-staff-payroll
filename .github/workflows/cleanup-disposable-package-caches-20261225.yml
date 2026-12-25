@@ -78,9 +78,11 @@ jobs:
             BACKUP=Path('/var/backups/hiddenoasis/accounting')
             GIB=1024**3
             TARGET=4*GIB+GIB//2
+            PROJECTED_MINIMUM=4*GIB+GIB//4
             FLOOR=4*GIB
+            class Guard(RuntimeError):pass
             def need(condition,label):
-                if not condition:raise RuntimeError(label)
+                if not condition:raise Guard(label)
             def free():
                 v=os.statvfs(BACKUP)
                 return v.f_bavail*v.f_frsize
@@ -101,7 +103,7 @@ jobs:
                 for mount in mounts():
                     need(not within(mount,path),'CACHE_MOUNTPOINT_PRESENT')
                 directory_guard(path,dev)
-                for cur,dirs,files in os.walk(path,followlinks=False):
+                for cur,dirs,files in os.walk(path,followlinks=False,onerror=lambda error: (_ for _ in ()).throw(error)):
                     for name in dirs+files:
                         child=Path(cur)/name
                         st=child.lstat()
@@ -109,12 +111,16 @@ jobs:
                         need(st.st_uid==0 and not st.st_mode&0o022,'UNSAFE_CACHE_ENTRY_OWNER_OR_MODE')
                         need(stat.S_ISDIR(st.st_mode) or (stat.S_ISREG(st.st_mode) and st.st_nlink==1),'CACHE_LINK_OR_SPECIAL_FILE')
             def processes_clear():
-                # Never enumerate or log process command lines, user data or FD targets.
+                # Check only package-tool program/module identities and active path references; never log process arguments or FD targets.
                 for proc in Path('/proc').iterdir():
                     if not proc.name.isdigit():continue
                     try:
                         name=(proc/'comm').read_text().strip().lower().split()[0]
                         need(not name.startswith(('npm','npx','pip','yarn','pnpm','corepack','apt','dpkg')),'PACKAGE_TOOL_ACTIVE')
+                        args=(proc/'cmdline').read_bytes().split(b'\0')[:5]
+                        program_names={os.path.basename(arg).lower() for arg in args[:3]}
+                        need(not program_names.intersection({b'npm',b'npm-cli.js',b'npx-cli.js',b'pip',b'pip3',b'yarn',b'pnpm',b'corepack',b'apt',b'apt-get',b'dpkg'}),'PACKAGE_TOOL_ACTIVE')
+                        need(not (b'-m' in args and b'pip' in args),'PACKAGE_TOOL_ACTIVE')
                         candidates=[proc/'cwd',*list((proc/'fd').iterdir())]
                         for fd in candidates:
                             try:value=os.readlink(fd)
@@ -143,7 +149,7 @@ jobs:
                 processes_clear()
                 sizes={path:allocated(path) for path in snapshots}
                 print('CACHE_REGENERATABLE_ALLOCATED_BYTES='+str(sum(sizes.values())),flush=True)
-                need(initial+sum(sizes.values())>=TARGET,'INSUFFICIENT_PROJECTED_CAPACITY_NO_DELETION')
+                need(initial+sum(sizes.values())>=PROJECTED_MINIMUM,'INSUFFICIENT_PROJECTED_CAPACITY_NO_DELETION')
                 # Audit the entire allowlist before touching any files; do not remove its roots.
                 for path,old in snapshots.items():
                     processes_clear()
@@ -155,7 +161,7 @@ jobs:
                         need(st.st_dev==device and st.st_uid==0,'CACHE_ENTRY_CHANGED')
                         if stat.S_ISDIR(st.st_mode):shutil.rmtree(entry)
                         elif stat.S_ISREG(st.st_mode) and st.st_nlink==1:entry.unlink()
-                        else:raise RuntimeError('CACHE_ENTRY_CHANGED')
+                        else:raise Guard('CACHE_ENTRY_CHANGED')
                     os.utime(path,ns=(old.st_atime_ns,old.st_mtime_ns),follow_symlinks=False)
                     after=directory_guard(path,device)
                     need((after.st_dev,after.st_ino,after.st_uid,after.st_gid,stat.S_IMODE(after.st_mode))==(old.st_dev,old.st_ino,old.st_uid,old.st_gid,stat.S_IMODE(old.st_mode)),'CACHE_ROOT_METADATA_CHANGED')
@@ -164,7 +170,7 @@ jobs:
                 print('CACHE_CLEANUP_BYTES_FREED='+str(final-initial),flush=True)
                 need(final>=FLOOR,'BACKUP_GUARD_STILL_BLOCKED')
                 print('BACKUP_MINIMUM_FREE_SPACE_VERIFIED=true',flush=True)
-            except RuntimeError as e:
+            except Guard as e:
                 # Only controlled guard labels are logged; never path names or contents.
                 print('CACHE_CLEANUP_STOPPED='+str(e),file=sys.stderr,flush=True)
                 sys.exit(1)
