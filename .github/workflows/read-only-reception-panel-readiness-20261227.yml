@@ -1,0 +1,232 @@
+name: Protected read-only Reception source and role readiness
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/read-only-reception-panel-readiness-20261227.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  verify-live-readiness:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 12
+    steps:
+      - name: Read aggregate evidence only; no financial or staff changes
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 10m
+          script: |
+            set -euo pipefail
+            set +x
+            umask 077
+            helper="$(mktemp /tmp/reception-owner-approved-readiness.XXXXXXXX.py)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'CHECK_READINESS'
+            import json, os, re, sqlite3, subprocess
+            from datetime import datetime,timedelta
+            from pathlib import Path
+            from urllib.parse import urlsplit,quote
+            from zoneinfo import ZoneInfo
+            
+            def main():
+                TODAY=datetime.now(ZoneInfo("Asia/Manila")).date().isoformat()
+                DAY=datetime.fromisoformat(TODAY).date()
+                WEEK=(DAY-timedelta(days=DAY.weekday())).isoformat()
+                def cmd(*args,stdin=None):
+                    p=subprocess.run(args,input=stdin,text=True,capture_output=True,timeout=40)
+                    if p.returncode: raise RuntimeError("COMMAND_FAILED")
+                    return p.stdout.strip()
+                def env(unit,keys):
+                    pid=int(cmd("systemctl","show",unit,"--property=MainPID","--value"))
+                    if pid<=0: raise RuntimeError("SERVICE_INACTIVE")
+                    out={}
+                    for entry in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
+                        k,sep,v=entry.partition(b"=")
+                        if sep and k.decode("ascii",errors="ignore") in keys:
+                            out[k.decode("ascii")]=v.decode("utf-8",errors="strict")
+                    return out
+                def pg(db,query):
+                    if not re.fullmatch(r"[A-Za-z0-9_]{1,63}",db): raise RuntimeError("UNVERIFIED_DATABASE")
+                    sql="BEGIN READ ONLY; SET LOCAL statement_timeout='20s'; "+query+"; ROLLBACK;"
+                    out=cmd("sudo","-u","postgres","psql","-X","-q","-v","ON_ERROR_STOP=1","-d",db,"-At",stdin=sql)
+                    return json.loads(out)
+                def guarded(label,fn):
+                    try:
+                        result=fn()
+                        print(label+"="+json.dumps(result,sort_keys=True),flush=True)
+                        return result
+                    except Exception:
+                        print(label+"="+json.dumps({"state":"unavailable","reason":"read_constrained_or_schema_mismatch"}),flush=True)
+                        return None
+                def present(e,n): return bool(e.get(n,"").strip())
+                def flag(e,n): return e.get(n,"").strip().lower() in {"true","1","yes","on"}
+                def key_status(e,n):
+                    a=e.get(n,"").strip()
+                    return bool(len(a)>=32 and a.isascii() and a.isprintable() and len(set(a))>=12 and not a.lower().startswith(("replace","placeholder","changeme")))
+                def code_state():
+                    return {"operations":Path("/opt/operations-command-center/current").resolve().name,
+                            "accounting":Path("/opt/accounting-current").resolve().name,
+                            "pos":cmd("git","-C","/opt/pos-cloud-online","rev-parse","HEAD"),
+                            "staff":Path("/opt/hiddenoasis/staff-payroll/current").resolve().name,
+                            "inventory":cmd("git","-C","/opt/inventory-procurement-online","rev-parse","HEAD")}
+                guarded("CODE_RELEASES",code_state)
+                O_FLAGS={"RECEPTION_POS_SUMMARY_ENABLED","RECEPTION_STAFFING_ENABLED","RECEPTION_BREAKFAST_PLANS_ENABLED","RECEPTION_ACCOUNTING_DRAWER_SUMMARY_ENABLED","RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_ENABLED","RECEPTION_ACCOUNTING_BOOKING_SCHEDULE_ENABLED","RECEPTION_PHYSICAL_CASH_ENABLED","RECEPTION_WORK_SESSIONS_ENABLED"}
+                O_KEYS={"RECEPTION_POS_SUMMARY_KEY","RECEPTION_STAFFING_KEY","RECEPTION_ACCOUNTING_CASH_KEY","RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_KEY","RECEPTION_ACCOUNTING_BOOKING_SCHEDULE_KEY"}
+                A_FLAGS={"ACCOUNTING_RECEPTION_DRAWER_SUMMARY_ENABLED","ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_ENABLED","ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_ENABLED","ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED"}
+                A_KEYS={"ACCOUNTING_RECEPTION_CASH_KEY","ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY","ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_KEY","ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_BEDS24_TOKEN"}
+                P_FLAGS={"POS_RECEPTION_SUMMARY_ENABLED","POS_RECEPTION_BREAKFAST_PLANS_ENABLED","POS_BREAKFAST_PRESELECTION_ENABLED","STAFF_INTEGRATION_ENABLED"}
+                P_KEYS={"POS_RECEPTION_SUMMARY_KEY"}
+                S_FLAGS={"STAFF_RECEPTION_STATUS_ENABLED"}
+                S_KEYS={"STAFF_RECEPTION_STATUS_KEY"}
+                # Actual running process variables only; never display values.
+                oe=env("operations-backend.service",O_FLAGS|O_KEYS|{"DATABASE_URL"})
+                ae=env("accounting-backend.service",A_FLAGS|A_KEYS|{"ACCOUNTING_RECEPTION_BOOKINGS_PROPERTY_ID","ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_PROPERTY_ID","ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_PROPERTY_TIMEZONE","ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_PROPERTY_TIMEZONE_VERIFIED"})
+                pe=env("pos-backend.service",P_FLAGS|P_KEYS|{"POS_BREAKFAST_DRINK_STATION"})
+                se=env("staff-payroll-api.service",S_FLAGS|S_KEYS|{"STAFF_PAYROLL_DB_PATH"})
+                def flags():
+                    return {"operations":{n:flag(oe,n) for n in sorted(O_FLAGS)},"accounting":{n:flag(ae,n) for n in sorted(A_FLAGS)},"pos":{n:flag(pe,n) for n in sorted(P_FLAGS)},"staff":{n:flag(se,n) for n in sorted(S_FLAGS)},
+                            "key_readiness":{n:key_status(e,n) for e,keys in [(oe,O_KEYS),(ae,A_KEYS),(pe,P_KEYS),(se,S_KEYS)] for n in sorted(keys)},
+                            "pos_key_match":present(oe,"RECEPTION_POS_SUMMARY_KEY") and oe["RECEPTION_POS_SUMMARY_KEY"]==pe.get("POS_RECEPTION_SUMMARY_KEY"),
+                            "staff_key_match":present(oe,"RECEPTION_STAFFING_KEY") and oe["RECEPTION_STAFFING_KEY"]==se.get("STAFF_RECEPTION_STATUS_KEY"),
+                            "cash_key_match":present(oe,"RECEPTION_ACCOUNTING_CASH_KEY") and oe["RECEPTION_ACCOUNTING_CASH_KEY"]==ae.get("ACCOUNTING_RECEPTION_CASH_KEY"),
+                            "mirror_key_match":present(oe,"RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_KEY") and oe["RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_KEY"]==ae.get("ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY"),
+                            "booking_timezone_attested":ae.get("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_PROPERTY_TIMEZONE")=="Asia/Manila" and flag(ae,"ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_PROPERTY_TIMEZONE_VERIFIED"),
+                            "direct_token_present":present(ae,"ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_BEDS24_TOKEN"),
+                            "breakfast_station_cafe":pe.get("POS_BREAKFAST_DRINK_STATION","").strip().casefold()=="cafe"}
+                guarded("CONFIG_FLAGS",flags)
+                # Call only exact read-only service endpoints with no credential. No response bodies.
+                def route_states():
+                    import urllib.request,urllib.error
+                    class NoRedirect(urllib.request.HTTPRedirectHandler):
+                        def redirect_request(self,*args,**kwargs): return None
+                    op=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+                    routes={"accounting_drawer":"http://127.0.0.1:8000/api/integrations/reception/daily-drawer-summary","accounting_mirror":"http://127.0.0.1:8000/api/integrations/reception/booking-source-evidence","accounting_schedule":"http://127.0.0.1:8000/api/integrations/reception/booking-schedule","pos_station":"http://127.0.0.1:8100/api/kitchen/operations-summary","pos_breakfast":"http://127.0.0.1:8100/api/kitchen/operations-breakfast-plans","staffing":"http://127.0.0.1:8001/api/v1/integrations/reception/staffing"}
+                    out={}
+                    for name,url in routes.items():
+                        try:
+                            with op.open(url,timeout=3) as res: out[name]=res.status
+                        except urllib.error.HTTPError as e: out[name]=e.code
+                        except Exception: out[name]="unreachable"
+                    return out
+                guarded("UNAUTHENTICATED_ROUTES",route_states)
+                url=urlsplit(oe.get("DATABASE_URL",""))
+                if url.scheme not in {"postgresql","postgresql+psycopg","postgresql+psycopg2","postgres"} or url.hostname not in {None,"127.0.0.1","localhost","::1"}: raise RuntimeError("OPS_DB_NOT_VERIFIED_LOCAL")
+                opsdb=url.path.lstrip("/")
+                staffdb=Path(se["STAFF_PAYROLL_DB_PATH"]).resolve(strict=True)
+                worker=env("hiddenoasis-staff-integration-worker.service",{"STAFF_PAYROLL_DB_PATH"})
+                if staffdb!=Path(worker["STAFF_PAYROLL_DB_PATH"]).resolve(strict=True): raise RuntimeError("STAFF_SCOPE_MISMATCH")
+                if not staffdb.is_file(): raise RuntimeError("STAFF_DB_UNAVAILABLE")
+                # Cross-check identity IDs locally; never print identity IDs, names, or contact details.
+                def identity_scope():
+                    sql="""WITH eligible AS (
+                      SELECT u.id,u.name, (u.email IS NOT NULL AND length(trim(u.email))>0 AND u.password_hash IS NOT NULL) AS named_login
+                      FROM users u WHERE u.is_active AND (
+                        EXISTS (SELECT 1 FROM departments d WHERE d.id=u.department_id AND d.name='Front Desk')
+                        OR EXISTS (SELECT 1 FROM user_departments ud JOIN departments d ON d.id=ud.department_id WHERE ud.user_id=u.id AND d.name='Front Desk')
+                      )
+                    ) SELECT COALESCE(json_agg(json_build_object('id',e.id,'name',e.name,'named_login',e.named_login,'active_links',(
+                      SELECT COALESCE(json_agg(x.external_user_id),'[]'::json) FROM external_user_identities x
+                      WHERE x.user_id=e.id AND x.source_app='hidden_oasis_staff_payroll' AND x.status='active'))),'[]'::json) FROM eligible e"""
+                    rows=pg(opsdb,sql)
+                    with sqlite3.connect("file:"+quote(str(staffdb),safe="/")+"?mode=ro",uri=True,timeout=10) as con:
+                        con.execute("PRAGMA query_only=ON"); con.execute("BEGIN")
+                        staff={str(i):(status,department,name) for i,status,department,name in con.execute("SELECT id,status,department,full_name FROM employees")}
+                        active=[i for i,v in staff.items() if v[0] in {"Active","Probationary","Regular"} and str(v[1]).strip().casefold() in {"front desk","frontdesk","reception"}]
+                        eligible=[]; bad=0; archived=0; mismatch=0; unlinked=0; name_mismatch=0
+                        for r in rows:
+                            links=r["active_links"]
+                            if not r["named_login"] or len(links)!=1 or not isinstance(links[0],str) or not re.fullmatch(r"[1-9][0-9]{0,18}",links[0]) or int(links[0])>=2**63: unlinked+=1;continue
+                            sid=links[0]
+                            if sid not in staff: bad+=1;continue
+                            if staff[sid][0] not in {"Active","Probationary","Regular"}: archived+=1;continue
+                            if sid not in active:mismatch+=1;continue
+                            if " ".join(r["name"].split()).casefold()!=" ".join(staff[sid][2].split()).casefold():name_mismatch+=1;continue
+                            eligible.append(sid)
+                        return {"front_desk_active_operations_accounts":len(rows),"active_staff_reception":len(active),"verified_named_active_canonical_reception_links":len(set(eligible)),"missing_or_invalid_links":unlinked,"unknown_staff_links":bad,"inactive_staff_links":archived,"department_mismatches":mismatch,"name_mismatches":name_mismatch,"duplicate_link_count":len(eligible)-len(set(eligible))}
+                guarded("RECEPTION_NAMED_SCOPE",identity_scope)
+                def staff_schedule():
+                    with sqlite3.connect("file:"+quote(str(staffdb),safe="/")+"?mode=ro",uri=True,timeout=10) as con:
+                        con.execute("PRAGMA query_only=ON");con.execute("BEGIN")
+                        pub=con.execute("SELECT COUNT(*) FROM schedule_publications WHERE week_start=? AND status='Published' AND published_at IS NOT NULL AND trim(published_at)<>''",(WEEK,)).fetchone()[0]
+                        shifts=con.execute("SELECT COUNT(*) FROM schedule_publication_shifts s JOIN employees e ON e.id=s.employee_id WHERE s.week_start=? AND s.shift_date=? AND e.status IN ('Active','Probationary','Regular') AND COALESCE(s.status,'Draft') NOT IN ('Cancelled','Deleted')",(WEEK,TODAY)).fetchone()[0]
+                        attendance=con.execute("SELECT COUNT(*) FROM time_logs t JOIN employees e ON e.id=t.employee_id WHERE t.work_date=? AND e.status IN ('Active','Probationary','Regular') AND t.attendance_status='Approved' AND t.is_absent=0",(TODAY,)).fetchone()[0]
+                        return {"this_week_published":pub==1,"today_active_snapshot_rows":shifts,"today_approved_attendance_rows":attendance}
+                guarded("STAFF_PUBLISHED_EVIDENCE",staff_schedule)
+                def ops_mirror():
+                    return pg(opsdb,"""SELECT json_build_object('reported_booking_rows',COUNT(*),'latest_report',MAX(reported_at),'beds24_origin_rows',COUNT(*) FILTER(WHERE origin='beds24'),'accounting_origin_rows',COUNT(*) FILTER(WHERE origin='accounting')) FROM accounting_room_bookings""")
+                guarded("OPERATIONS_BOOKING_MIRROR",ops_mirror)
+                def accounting_mirror():
+                    return pg("hiddenoasis_erp_live","""WITH c AS (SELECT value_json::jsonb->'beds24' cfg FROM system_settings WHERE key='integrations'),
+                    p AS (SELECT k,v FROM c CROSS JOIN LATERAL jsonb_each_text(CASE WHEN jsonb_typeof(cfg->'property_map_by_id')='object' THEN cfg->'property_map_by_id' ELSE '{}'::jsonb END) x(k,v) WHERE k ~ '^[1-9][0-9]{0,18}$'),
+                    valid AS (SELECT m.beds24_property_id,m.last_synced_at FROM beds24_booking_maps m JOIN bookings b ON b.id=m.local_booking_id AND b.external_source='beds24' AND b.external_booking_id=m.beds24_booking_id WHERE m.sync_status='synced')
+                    SELECT json_build_object('configured_property_mappings',(SELECT count(*) FROM p),'explicit_oasis_mappings',(SELECT count(*) FROM p WHERE lower(trim(v)) IN ('hidden oasis','hidden oasis resort','hidden oasis resort & restaurant')),'linked_synced_property_mappings',(SELECT count(*) FROM p WHERE EXISTS (SELECT 1 FROM valid WHERE valid.beds24_property_id=p.k)),'booking_map_rows',(SELECT count(*) FROM beds24_booking_maps),'linked_successful_map_rows',(SELECT count(*) FROM valid),'latest_linked_successful_sync',(SELECT max(last_synced_at) FROM valid),'distinct_mirror_properties',(SELECT count(DISTINCT beds24_property_id) FROM beds24_booking_maps WHERE beds24_property_id ~ '^[1-9][0-9]{0,18}$'))""")
+                guarded("ACCOUNTING_BOOKING_EVIDENCE",accounting_mirror)
+                def drawer():
+                    return pg("hiddenoasis_erp_live","""WITH d AS (SELECT id,name,subtype,department,requires_physical_count FROM financial_accounts WHERE code='DRW-RECEPTION' AND is_active AND account_type='cash_drawer' AND currency='PHP'),
+                        r AS (SELECT c.status FROM cash_reconciliations c JOIN d ON d.id=c.financial_account_id WHERE c.reconciliation_date=(now() AT TIME ZONE 'Asia/Manila')::date::text)
+                        SELECT json_build_object('matching_active_php_drawer_count',(SELECT count(*) FROM d),'exact_reception_identity_count',(SELECT count(*) FROM d WHERE name='Reception Vault' AND subtype='front_desk_drawer' AND department='rooms'),'requires_physical_count',(SELECT coalesce(bool_or(requires_physical_count),false) FROM d),'today_reconciliation_count',(SELECT count(*) FROM r),'closed_rows',(SELECT count(*) FROM r WHERE status='closed'))""")
+                guarded("ACCOUNTING_DRAWER_SCOPE",drawer)
+                def breakfast_counts():
+                    ac=pg("hiddenoasis_erp_live","SELECT json_build_object('plan_slot_rows',COUNT(*)) FROM breakfast_plan_slots")
+                    pos=pg("hiddenoasis_pos_live","SELECT json_build_object('drink_task_rows',COUNT(*)) FROM breakfast_drink_tasks")
+                    return {**ac,**pos}
+                guarded("BREAKFAST_EVIDENCE",breakfast_counts)
+                def drawer_ledger_quality():
+                    return pg("hiddenoasis_erp_live","""WITH d AS (SELECT id FROM financial_accounts WHERE code='DRW-RECEPTION' AND is_active AND account_type='cash_drawer' AND currency='PHP'),
+                    t AS (SELECT amount,transaction_date,direction FROM money_transactions WHERE financial_account_id IN (SELECT id FROM d) AND (status IN ('approved','posted') OR (status='reversed' AND is_reversed AND posted_at IS NOT NULL))),
+                    x AS (SELECT amount,transfer_date,from_account_id,to_account_id FROM account_transfers WHERE (from_account_id IN (SELECT id FROM d) OR to_account_id IN (SELECT id FROM d)) AND (status IN ('approved','posted') OR (status='reversed' AND is_reversed AND posted_at IS NOT NULL)))
+                    SELECT json_build_object('invalid_money_records',(SELECT count(*) FROM t WHERE amount IS NULL OR amount<0 OR amount::text IN ('NaN','Infinity','-Infinity') OR transaction_date IS NULL OR transaction_date !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' OR direction IS NULL OR direction NOT IN ('in','out')),'invalid_transfers',(SELECT count(*) FROM x WHERE amount IS NULL OR amount<0 OR amount::text IN ('NaN','Infinity','-Infinity') OR transfer_date IS NULL OR transfer_date !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' OR from_account_id=to_account_id))""")
+                guarded("ACCOUNTING_DRAWER_LEDGER_QUALITY",drawer_ledger_quality)
+                def pos_kds():
+                    return pg("hiddenoasis_pos_live","""WITH active AS (
+                      SELECT l.order_id,l.kitchen_status,CASE WHEN lower(trim(COALESCE(l.prep_station,''))) IN ('','restaurant','resto','breakfast','food','f&b','fnb','kitchen') THEN 'kitchen' WHEN lower(trim(l.prep_station)) IN ('cafe','café','coffee') THEN 'cafe' WHEN lower(trim(l.prep_station))='bar' THEN 'bar' ELSE 'unclassified' END station
+                      FROM pos_order_lines l JOIN pos_orders o ON o.id=l.order_id
+                      WHERE l.kitchen_status IN ('queued','acknowledged','in_progress','ready') AND o.status NOT IN ('voided','cancelled') AND o.kitchen_status NOT IN ('voided','cancelled') AND (l.quantity-COALESCE((SELECT SUM(rl.quantity) FROM refund_lines rl JOIN refunds r ON r.id=rl.refund_id WHERE r.order_id=o.id AND rl.order_line_id=l.id),0))>0.0001),
+                      counts AS (SELECT station,count(*) lines,count(DISTINCT order_id) orders FROM active GROUP BY station)
+                      SELECT COALESCE(json_object_agg(station,json_build_object('active_lines',lines,'active_orders',orders)),'{}'::json) FROM counts""")
+                guarded("POS_KDS_CURRENT_COUNTS",pos_kds)
+                def pos_identity():
+                    # Compare only canonical roster entries in memory, publish no named records.
+                    with sqlite3.connect("file:"+quote(str(staffdb),safe="/")+"?mode=ro",uri=True,timeout=10) as con:
+                        con.execute("PRAGMA query_only=ON");con.execute("BEGIN")
+                        staff={int(i):(code,name,dept) for i,code,name,dept in con.execute("SELECT id,employee_code,full_name,department FROM employees WHERE status IN ('Active','Probationary','Regular')")}
+                        data=pg("hiddenoasis_pos_live","""SELECT COALESCE(json_agg(json_build_object('source',s.source_staff_id,'code',s.employee_code,'name',s.display_name,'active',s.is_active,'user_active',u.is_active,'linked',l.user_id IS NOT NULL)),'[]'::json) FROM staff_identities s LEFT JOIN pos_user_staff_links l ON l.staff_identity_id=s.id LEFT JOIN users u ON u.id=l.user_id""")
+                        matched=set(); linked=set(); inactive=0; missing=0; mismatches=0
+                        for row in data:
+                            sid=int(row['source'])
+                            if sid not in staff:
+                                if row['active']:inactive+=1
+                                continue
+                            code,name,dept=staff[sid]
+                            if row['code']!=code or " ".join(row['name'].split()).casefold()!=" ".join(name.split()).casefold():mismatches+=1;continue
+                            if row['active']:matched.add(sid)
+                            if row['active'] and row['linked'] and row['user_active']:linked.add(sid)
+                        return {"active_staff_count":len(staff),"verified_pos_identity_count":len(matched),"active_named_pos_login_count":len(linked),"inactive_staff_with_active_pos_identity":inactive,"canonical_identity_mismatches":mismatches,"missing_active_identity_count":len(set(staff)-matched)}
+                guarded("POS_NAMED_IDENTITY_SCOPE",pos_identity)
+                def pos_role_scope():
+                    return pg("hiddenoasis_pos_live","""WITH linked AS (SELECT DISTINCT u.id,u.role FROM users u JOIN pos_user_staff_links l ON l.user_id=u.id JOIN staff_identities s ON s.id=l.staff_identity_id WHERE u.is_active AND s.is_active),
+                    grants AS (SELECT DISTINCT b.id,lower(r.code) role FROM linked b JOIN user_roles ur ON ur.user_id=b.id JOIN roles r ON r.id=ur.role_id WHERE r.is_active)
+                    SELECT json_build_object('legacy_cafe_barista_links',(SELECT count(*) FROM linked WHERE lower(role) IN ('cafe','barista')),'active_cafe_barista_role_links',(SELECT count(DISTINCT id) FROM grants WHERE role IN ('cafe','barista')),'active_cashier_role_links',(SELECT count(DISTINCT id) FROM grants WHERE role='cashier'),'active_kitchen_role_links',(SELECT count(DISTINCT id) FROM grants WHERE role='kitchen'))""")
+                guarded("POS_ROLE_SCOPE",pos_role_scope)
+                print("READONLY_PREFLIGHT_COMPLETE=true",flush=True)
+            
+            if __name__=="__main__":
+                try: main()
+                except Exception:
+                    print("READONLY_PREFLIGHT_BLOCKED=runtime_or_database_scope_mismatch",flush=True)
+                    raise SystemExit(2)
+            CHECK_READINESS
+            chmod 0600 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              flock -n /run/hiddenoasis-connected-workflows.release.lock /usr/bin/python3 "$helper"
+            else
+              sudo -n flock -n /run/hiddenoasis-connected-workflows.release.lock /usr/bin/python3 "$helper"
+            fi
