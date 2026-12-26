@@ -183,6 +183,27 @@ jobs:
                             valid+=1;ids.add(a[2])
                         return {"named_operations_accounts":len(rows),"explicit_active_staff_login_to_employee_links_verified":valid,"missing_or_ambiguous_historical_links":missing,"invalid_historical_account_or_employee_mapping":invalid,"unique_name_only_candidates_not_authorized":candidate_matches}
                 guarded("STAFF_LOGIN_EMPLOYEE_CROSSWALK",staff_login_crosswalk)
+                def approved_scope_review():
+                    import hashlib
+                    fingerprint=lambda name:hashlib.sha256(" ".join(str(name or "").casefold().split()).encode()).hexdigest()
+                    approved=[('061faa41e77bb29a8e8c2817d9d4f4f078d6a4942b3542d2da23917084eed228', '1894732274100ef7375472f0c691eced10bd4738e4d7840a8f0d7e0e9e19864f'), ('ef569dc010e0aa1783c5d2169c61a3b7c5c60a98c7ff56e183c80fbe33d748f6', 'b6645a4000bcc4fdd795293c627c91a7bdd4a8de52e0272bb9f53e26c6573b97'), ('f39ba31e01a0ae8b4af30a55c9dc72a08963745a90a461ae1033854dcd11d3a6', '6e1f3da6cf8847b5c2ced23d0fa63272e6cd630dabe13b73f1d2666b0cb1444d')]
+                    rows=pg(opsdb,"""SELECT COALESCE(json_agg(json_build_object('id',u.id,'name',u.name,'named_login',u.email IS NOT NULL AND length(trim(u.email))>0 AND u.password_hash IS NOT NULL)),'[]'::json) FROM users u WHERE u.is_active AND (
+                        EXISTS(SELECT 1 FROM departments d WHERE d.id=u.department_id AND d.name='Front Desk')
+                        OR EXISTS(SELECT 1 FROM user_departments ud JOIN departments d ON d.id=ud.department_id WHERE ud.user_id=u.id AND d.name='Front Desk'))""")
+                    with sqlite3.connect("file:"+quote(str(staffdb),safe="/")+"?mode=ro",uri=True,timeout=10) as con:
+                        con.execute("PRAGMA query_only=ON");con.execute("BEGIN")
+                        staff=list(con.execute("SELECT id,full_name,department FROM employees WHERE status IN ('Active','Probationary','Regular')"))
+                        out=[]; used_ops=set();used_staff=set()
+                        for i,(full,alias) in enumerate(approved,1):
+                            employees=[r for r in staff if fingerprint(r[1])==full and str(r[2]).strip().casefold() in {"front desk","frontdesk","reception"}]
+                            exact=[r for r in rows if fingerprint(r["name"])==full and r["named_login"]]
+                            alias_rows=[r for r in rows if fingerprint(r["name"])==alias and r["named_login"]]
+                            candidates=exact+alias_rows
+                            safe=len(employees)==len(candidates)==1 and candidates[0]["id"] not in used_ops and employees[0][0] not in used_staff
+                            if safe:used_ops.add(candidates[0]["id"]);used_staff.add(employees[0][0])
+                            out.append({"approved_staff_index":i,"exact_active_staff_employee_count":len(employees),"exact_named_operations_count":len(exact),"owner_approved_alias_operations_count":len(alias_rows),"verified_unique_owner_approved_candidate":safe})
+                        return {"verified_approved_candidates":len(used_ops),"details":out}
+                guarded("OWNER_APPROVED_SCOPE_CANDIDATES",approved_scope_review)
                 def staff_schedule():
                     with sqlite3.connect("file:"+quote(str(staffdb),safe="/")+"?mode=ro",uri=True,timeout=10) as con:
                         con.execute("PRAGMA query_only=ON");con.execute("BEGIN")
