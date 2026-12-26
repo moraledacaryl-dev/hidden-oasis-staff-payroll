@@ -200,6 +200,15 @@ jobs:
                     valid AS (SELECT m.beds24_property_id,m.last_synced_at FROM beds24_booking_maps m JOIN bookings b ON b.id=m.local_booking_id AND b.external_source='beds24' AND b.external_booking_id=m.beds24_booking_id WHERE m.sync_status='synced')
                     SELECT json_build_object('configured_property_mappings',(SELECT count(*) FROM p),'explicit_oasis_mappings',(SELECT count(*) FROM p WHERE lower(trim(v)) IN ('hidden oasis','hidden oasis resort','hidden oasis resort & restaurant')),'linked_synced_property_mappings',(SELECT count(*) FROM p WHERE EXISTS (SELECT 1 FROM valid WHERE valid.beds24_property_id=p.k)),'booking_map_rows',(SELECT count(*) FROM beds24_booking_maps),'linked_successful_map_rows',(SELECT count(*) FROM valid),'latest_linked_successful_sync',(SELECT max(last_synced_at) FROM valid),'distinct_mirror_properties',(SELECT count(DISTINCT beds24_property_id) FROM beds24_booking_maps WHERE beds24_property_id ~ '^[1-9][0-9]{0,18}$'))""")
                 guarded("ACCOUNTING_BOOKING_EVIDENCE",accounting_mirror)
+                def property_options():
+                    # Only business property identifiers and aggregate room coverage; do not
+                    # read guest names, booking numbers or raw snapshot contents into logs.
+                    return pg("hiddenoasis_erp_live","""WITH map AS (
+                      SELECT m.beds24_property_id,m.beds24_room_id,m.last_synced_at FROM beds24_booking_maps m JOIN bookings b ON b.id=m.local_booking_id AND b.external_source='beds24' AND b.external_booking_id=m.beds24_booking_id
+                      WHERE m.sync_status='synced' AND m.beds24_property_id ~ '^[1-9][0-9]{0,18}$'),
+                      p AS (SELECT beds24_property_id property_id,count(DISTINCT beds24_room_id) room_types_observed,count(*) linked_successful_rows,max(last_synced_at) last_sync FROM map GROUP BY beds24_property_id)
+                      SELECT COALESCE(json_agg(row_to_json(p) ORDER BY property_id),'[]'::json) FROM p""")
+                guarded("BEDS24_PROPERTY_OPTIONS",property_options)
                 def drawer():
                     return pg("hiddenoasis_erp_live","""WITH d AS (SELECT id,name,subtype,department,requires_physical_count FROM financial_accounts WHERE code='DRW-RECEPTION' AND is_active AND account_type='cash_drawer' AND currency='PHP'),
                         r AS (SELECT c.status FROM cash_reconciliations c JOIN d ON d.id=c.financial_account_id WHERE c.reconciliation_date=(now() AT TIME ZONE 'Asia/Manila')::date::text)
