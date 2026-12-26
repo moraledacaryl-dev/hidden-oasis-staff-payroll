@@ -1,0 +1,8 @@
+{
+  "release_sha": "1d62c678c475f104889f809b526a31a4e098ceaa",
+  "target_environment": "production",
+  "scope": "owner-approved Reception read-only source code; feature remains default-off",
+  "feature_activation_authorized": false,
+  "staff_account_changes_authorized": false,
+  "financial_data_changes_authorized": false
+}
