@@ -1,0 +1,13 @@
+{
+  "target": "accounting-reception-source-defaultoff-production",
+  "release_sha": "7e71672bbb4c81000380ded4549d45e5b5974176",
+  "reviewed_candidate": "c2b1e448556117c8409f3e565d8290d8322aa4d6",
+  "release_tree": "b9041ba802c82b5bde06586317501fed1809f296",
+  "previous_accounting_sha": "564c215603d07d5db85abcf4635ef695d91676b1",
+  "schema_revision": "0020_breakfast_preselection",
+  "owner_approved_release": true,
+  "feature_activation_authorized": false,
+  "financial_data_changes_authorized": false,
+  "staff_account_changes_authorized": false,
+  "configuration_changes_authorized": false
+}
