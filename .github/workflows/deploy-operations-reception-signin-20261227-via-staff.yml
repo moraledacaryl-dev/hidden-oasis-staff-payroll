@@ -1,0 +1,118 @@
+name: Protected Operations Reception sign-in-only release
+# Inert until an explicit separately reviewed exact release request is added.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/operations-reception-signin-20261227.json'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - name: Certify exact owner-approved sign-in release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          repo=moraledacaryl-dev/operations-command-center
+          request=.github/deploy-requests/operations-reception-signin-20261227.json
+          workflow=.github/workflows/deploy-operations-reception-signin-20261227-via-staff.yml
+          test "$(git diff --name-only "$BEFORE_SHA" "$RUN_SHA")" = "$request"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" | grep -Fx "$request" >/dev/null
+          git show "$BEFORE_SHA:$workflow" >/dev/null
+          jq -e '.target=="operations-reception-signin-only-production" and .release_sha=="e86f13ed8960315d59d4a49631496322dbd51f3b" and .reviewed_candidate=="7f550483017122bc40a6aefc129c26dd25530972" and .release_tree=="9fd38ee48489466df93971b3329ae76fd68f3776" and .previous_operations_sha=="230081fbea13518ba0c517e881309cb48d3c2e81" and .owner_approved_release==true and .feature_activation_authorized==false and .financial_data_changes_authorized==false and .staff_account_changes_authorized==false' "$request" >/dev/null
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = e86f13ed8960315d59d4a49631496322dbd51f3b
+          for sha in e86f13ed8960315d59d4a49631496322dbd51f3b 7f550483017122bc40a6aefc129c26dd25530972; do
+            test "$(gh api "repos/$repo/git/commits/$sha" --jq .tree.sha)" = 9fd38ee48489466df93971b3329ae76fd68f3776
+          done
+          test "$(gh api "repos/$repo/git/commits/230081fbea13518ba0c517e881309cb48d3c2e81" --jq .tree.sha)" = 51c91425fe70fe9c62910f12f4bc1fd1e818c93a
+          verify() {
+            local sha="$1" event="$2"; shift 2
+            local runs name
+            runs="$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=$event&per_page=100")"
+            for name in "$@"; do
+              jq -e --arg name "$name" --arg sha "$sha" --arg event "$event" '
+                [.workflow_runs[] | select(.name==$name and .head_sha==$sha and .event==$event and ($event!="push" or .head_branch=="main"))]
+                | sort_by((.run_started_at//.created_at),.id,(.run_attempt//1)) | last
+                | .status=="completed" and .conclusion=="success"
+              ' <<<"$runs" >/dev/null
+              echo "OPERATIONS_EXACT_GATE_PASS=$name"
+            done
+          }
+          verify 7f550483017122bc40a6aefc129c26dd25530972 pull_request 'Verify' 'Security Audit' 'Build Mac Standalone Operations Training' 'Interactive Training Smoke' 'Build Windows Standalone Training Installer' 'Saved Training Workflows' 'Build Native Operations Training Release'
+          verify e86f13ed8960315d59d4a49631496322dbd51f3b push 'Verify' 'Security Audit'
+  deploy:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 55
+    steps:
+      - name: Deploy reviewed same-schema Operations sign-in only
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 45m
+          script: |
+            set -euo pipefail
+            set +x
+            helper="$(mktemp /tmp/operations-reception-signin.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'RELEASE'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            repo=/root/repos/operations-command-center
+            old=230081fbea13518ba0c517e881309cb48d3c2e81
+            new=e86f13ed8960315d59d4a49631496322dbd51f3b
+            current=/opt/operations-command-center/current
+            public=https://operations.hiddenoasis.app
+            test "$(readlink -f "$current")" = "/opt/operations-command-center/releases/$old"
+            git -C "$repo" fetch --no-tags origin main
+            test "$(git -C "$repo" rev-parse origin/main)" = "$new"
+            test "$(git -C "$repo" rev-parse "$new^{tree}")" = 9fd38ee48489466df93971b3329ae76fd68f3776
+            test "$(git -C "$repo" rev-parse "$old^{tree}")" = 51c91425fe70fe9c62910f12f4bc1fd1e818c93a
+            test "$(git -C "$repo" diff --name-only "$old" "$new")" = "$(printf '%s\n' frontend/app/change-password/page.tsx frontend/app/login/page.tsx frontend/app/reception/page.tsx frontend/components/AppShell.tsx frontend/e2e/reception-login-return.spec.ts frontend/e2e/reception.spec.ts frontend/lib/api.ts frontend/lib/auth-return.ts frontend/lib/session.ts)"
+            git -C "$repo" diff --exit-code "$old" "$new" -- backend scripts deployment
+            test "$(curl -fsS --max-time 15 "$public/api/readyz" | python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["ready"] is True; print(p["release_sha"])')" = "$old"
+            for url in http://127.0.0.1:8000/healthz http://127.0.0.1:8100/readyz http://127.0.0.1:8300/api/v1/ready https://staff.hiddenoasis.app/login; do
+              curl -fsSL --max-time 20 -o /dev/null "$url"
+            done
+            work="$(mktemp -d /tmp/operations-signin-exact.XXXXXXXX)"
+            trap 'rm -rf "$work"' EXIT
+            for name in deploy_production.sh deploy_preflight.sh; do
+              git -C "$repo" show "$new:scripts/$name" > "$work/$name"
+            done
+            chmod 0700 "$work"/*
+            # Canonical release script owns the deployment lock, backup, migration,
+            # immutable build, live health/smoke checks and application rollback.
+            bash "$work/deploy_production.sh" "$new"
+            test "$(readlink -f "$current")" = "/opt/operations-command-center/releases/$new"
+            test "$(curl -fsS --max-time 15 "$public/api/readyz" | python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["ready"] is True; print(p["release_sha"])')" = "$new"
+            curl -fsSL --max-time 20 -o /dev/null "$public/reception"
+            for url in http://127.0.0.1:8000/healthz http://127.0.0.1:8100/readyz http://127.0.0.1:8300/api/v1/ready https://staff.hiddenoasis.app/login; do
+              curl -fsSL --max-time 20 -o /dev/null "$url"
+            done
+            echo "OPERATIONS_RECEPTION_SIGNIN_ONLY_RELEASE_PASS=$new"
+            RELEASE
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              bash "$helper"
+            else
+              sudo -n bash "$helper"
+            fi
