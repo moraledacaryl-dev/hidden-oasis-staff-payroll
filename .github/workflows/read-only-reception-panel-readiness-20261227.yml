@@ -152,6 +152,37 @@ jobs:
                             eligible.append(sid)
                         return {"front_desk_active_operations_accounts":len(rows),"active_staff_reception":len(active),"verified_named_active_canonical_reception_links":len(set(eligible)),"missing_or_invalid_links":unlinked,"unknown_staff_links":bad,"inactive_staff_links":archived,"department_mismatches":mismatch,"name_mismatches":name_mismatch,"duplicate_link_count":len(eligible)-len(set(eligible))}
                 guarded("RECEPTION_NAMED_SCOPE",identity_scope)
+                def staff_login_crosswalk():
+                    # Historical source identity may be Staff app_users.id, not employees.id.
+                    # Compare explicit app_users.employee_id foreign-key association; matching
+                    # names only checks consistency and never authorizes an inferred link.
+                    rows=pg(opsdb,"""WITH eligible AS (
+                      SELECT u.id,u.name,u.email FROM users u WHERE u.is_active AND u.email IS NOT NULL AND length(trim(u.email))>0 AND u.password_hash IS NOT NULL AND (
+                        EXISTS(SELECT 1 FROM departments d WHERE d.id=u.department_id AND d.name='Front Desk')
+                        OR EXISTS(SELECT 1 FROM user_departments ud JOIN departments d ON d.id=ud.department_id WHERE ud.user_id=u.id AND d.name='Front Desk')))
+                      SELECT COALESCE(json_agg(json_build_object('name',u.name,'email',u.email,'links',(SELECT COALESCE(json_agg(json_build_object('source',x.external_user_id,'name',x.external_name,'email',x.external_email)),'[]'::json) FROM external_user_identities x WHERE x.user_id=u.id AND x.source_app='hidden_oasis_staff_payroll' AND x.status='active'))),'[]'::json) FROM eligible u""")
+                    normalize=lambda v:" ".join(str(v or "").split()).casefold()
+                    with sqlite3.connect("file:"+quote(str(staffdb),safe="/")+"?mode=ro",uri=True,timeout=10) as con:
+                        con.execute("PRAGMA query_only=ON");con.execute("BEGIN")
+                        staff={str(i):(name,status,dept) for i,name,status,dept in con.execute("SELECT id,full_name,status,department FROM employees")}
+                        accounts={str(i):(display,active,employee_id) for i,display,active,employee_id in con.execute("SELECT id,display_name,active,employee_id FROM app_users")}
+                        valid=0; invalid=0; missing=0; candidate_matches=0; ids=set()
+                        for row in rows:
+                            links=row["links"]
+                            if len(links)!=1:
+                                missing+=1
+                                candidates=[sid for sid,(name,status,dept) in staff.items() if normalize(name)==normalize(row["name"]) and status in {"Active","Probationary","Regular"} and normalize(dept) in {"front desk","frontdesk","reception"}]
+                                if len(candidates)==1: candidate_matches+=1
+                                continue
+                            link=links[0];sid=link["source"];a=accounts.get(sid)
+                            if not a or not a[1] or a[2] is None: invalid+=1;continue
+                            e=staff.get(str(a[2]))
+                            if not e or e[1] not in {"Active","Probationary","Regular"} or normalize(e[2]) not in {"front desk","frontdesk","reception"}:invalid+=1;continue
+                            if normalize(row["name"])!=normalize(e[0]) or normalize(link.get("name")) not in {normalize(e[0]),normalize(a[0])} or not link.get("email") or normalize(link["email"])!=normalize(row["email"]):invalid+=1;continue
+                            if a[2] in ids:invalid+=1;continue
+                            valid+=1;ids.add(a[2])
+                        return {"named_operations_accounts":len(rows),"explicit_active_staff_login_to_employee_links_verified":valid,"missing_or_ambiguous_historical_links":missing,"invalid_historical_account_or_employee_mapping":invalid,"unique_name_only_candidates_not_authorized":candidate_matches}
+                guarded("STAFF_LOGIN_EMPLOYEE_CROSSWALK",staff_login_crosswalk)
                 def staff_schedule():
                     with sqlite3.connect("file:"+quote(str(staffdb),safe="/")+"?mode=ro",uri=True,timeout=10) as con:
                         con.execute("PRAGMA query_only=ON");con.execute("BEGIN")
@@ -169,6 +200,15 @@ jobs:
                     valid AS (SELECT m.beds24_property_id,m.last_synced_at FROM beds24_booking_maps m JOIN bookings b ON b.id=m.local_booking_id AND b.external_source='beds24' AND b.external_booking_id=m.beds24_booking_id WHERE m.sync_status='synced')
                     SELECT json_build_object('configured_property_mappings',(SELECT count(*) FROM p),'explicit_oasis_mappings',(SELECT count(*) FROM p WHERE lower(trim(v)) IN ('hidden oasis','hidden oasis resort','hidden oasis resort & restaurant')),'linked_synced_property_mappings',(SELECT count(*) FROM p WHERE EXISTS (SELECT 1 FROM valid WHERE valid.beds24_property_id=p.k)),'booking_map_rows',(SELECT count(*) FROM beds24_booking_maps),'linked_successful_map_rows',(SELECT count(*) FROM valid),'latest_linked_successful_sync',(SELECT max(last_synced_at) FROM valid),'distinct_mirror_properties',(SELECT count(DISTINCT beds24_property_id) FROM beds24_booking_maps WHERE beds24_property_id ~ '^[1-9][0-9]{0,18}$'))""")
                 guarded("ACCOUNTING_BOOKING_EVIDENCE",accounting_mirror)
+                def property_options():
+                    # Only business property identifiers and aggregate room coverage; do not
+                    # read guest names, booking numbers or raw snapshot contents into logs.
+                    return pg("hiddenoasis_erp_live","""WITH map AS (
+                      SELECT m.beds24_property_id,m.beds24_room_id,m.last_synced_at FROM beds24_booking_maps m JOIN bookings b ON b.id=m.local_booking_id AND b.external_source='beds24' AND b.external_booking_id=m.beds24_booking_id
+                      WHERE m.sync_status='synced' AND m.beds24_property_id ~ '^[1-9][0-9]{0,18}$'),
+                      p AS (SELECT beds24_property_id property_id,count(DISTINCT beds24_room_id) room_types_observed,count(*) linked_successful_rows,max(last_synced_at) last_sync FROM map GROUP BY beds24_property_id)
+                      SELECT COALESCE(json_agg(row_to_json(p) ORDER BY property_id),'[]'::json) FROM p""")
+                guarded("BEDS24_PROPERTY_OPTIONS",property_options)
                 def drawer():
                     return pg("hiddenoasis_erp_live","""WITH d AS (SELECT id,name,subtype,department,requires_physical_count FROM financial_accounts WHERE code='DRW-RECEPTION' AND is_active AND account_type='cash_drawer' AND currency='PHP'),
                         r AS (SELECT c.status FROM cash_reconciliations c JOIN d ON d.id=c.financial_account_id WHERE c.reconciliation_date=(now() AT TIME ZONE 'Asia/Manila')::date::text)
