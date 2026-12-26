@@ -1,0 +1,11 @@
+{
+  "target": "operations-reception-signin-only-production",
+  "release_sha": "e86f13ed8960315d59d4a49631496322dbd51f3b",
+  "reviewed_candidate": "7f550483017122bc40a6aefc129c26dd25530972",
+  "release_tree": "9fd38ee48489466df93971b3329ae76fd68f3776",
+  "previous_operations_sha": "230081fbea13518ba0c517e881309cb48d3c2e81",
+  "owner_approved_release": true,
+  "feature_activation_authorized": false,
+  "financial_data_changes_authorized": false,
+  "staff_account_changes_authorized": false
+}
