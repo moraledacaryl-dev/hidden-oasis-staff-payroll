@@ -1,0 +1,112 @@
+name: Protected read-only five-app backup and release census
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/read-only-five-app-backup-census-20261227.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - name: Inspect backup metadata and retired builds without reading records
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 12m
+          script: |
+            set -euo pipefail
+            set +x
+            umask 077
+            helper="$(mktemp /tmp/five-app-backup-census.XXXXXXXX.py)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'PYCODE'
+            import os, re, stat, time, json, datetime, subprocess
+            from pathlib import Path
+            NOW=time.time()
+            D=86400
+            apps={
+             'Accounting':{'roots':['/var/backups/hiddenoasis/accounting','/root/backups/accounting-program-online','/opt/accounting-program-online/backups'],'release':'/opt/accounting-releases','active':'/opt/accounting-current','match':r'accounting|erp'},
+             'POS':{'roots':['/var/backups/hiddenoasis/pos','/root/backups/pos-cloud-online','/opt/pos-cloud-online/backups'],'release':'/opt/pos-cloud-online/releases','active':None,'match':r'(^|[-_])pos($|[-_])'},
+             'Inventory':{'roots':['/var/backups/hiddenoasis/inventory','/root/backups/inventory-procurement-online','/opt/inventory-procurement-online/backups'],'release':'/opt/inventory-procurement-online/releases','active':None,'match':r'inventory|procurement'},
+             'Staff':{'roots':['/var/backups/hidden-oasis-staff-payroll','/root/backups/hidden-oasis-staff-payroll','/opt/hiddenoasis/staff-payroll/backups'],'release':'/opt/hiddenoasis/staff-payroll/releases','active':'/opt/hiddenoasis/staff-payroll/current','match':r'staff|payroll'},
+             'Operations':{'roots':['/root/backups/operations-command-center','/var/backups/hiddenoasis/operations','/opt/operations-command-center/backups'],'release':'/opt/operations-command-center/releases','active':'/opt/operations-command-center/current','match':r'operations|command.center'}
+            }
+            # Identify app-specific backup directory names only (never print filenames).
+            for parent in (Path('/var/backups'),Path('/var/backups/hiddenoasis'),Path('/root/backups')):
+             if not parent.is_dir() or parent.is_symlink(): continue
+             for q in parent.iterdir():
+              if not q.is_dir() or q.is_symlink():continue
+              hits=[a for a,v in apps.items() if re.search(v['match'],q.name.lower())]
+              if len(hits)==1:apps[hits[0]]['roots'].append(str(q))
+            def classic(name):
+             s=name.lower()
+             if s.endswith(('.sha256','.sha256sum','.md5','.manifest','.json','.txt','.log')):return 'metadata'
+             if s.endswith(('.sql','.sql.gz','.dump','.dump.gz','.sqlite','.sqlite3','.db','.db.gz','.db.backup')) or 'database-' in s:return 'database'
+             if 'upload' in s or 'media' in s:return 'uploads_or_media'
+             if s.endswith(('.tar','.tgz','.tar.gz','.zip','.bak','.backup','.gz','.zst')):return 'archive_or_backup'
+             return 'other'
+            def date(t):return datetime.datetime.fromtimestamp(t,datetime.timezone.utc).strftime('%Y-%m-%d')
+            def summarize(rows):
+             return {'files':len(rows),'allocated_bytes':sum(x[1] for x in rows),
+             'oldest_modified':date(min(x[0] for x in rows)) if rows else None,
+             'latest_modified':date(max(x[0] for x in rows)) if rows else None,
+             'age_30d_plus':sum(x[0]<NOW-30*D for x in rows),'bytes_30d_plus':sum(x[1] for x in rows if x[0]<NOW-30*D),
+             'age_90d_plus':sum(x[0]<NOW-90*D for x in rows),'bytes_90d_plus':sum(x[1] for x in rows if x[0]<NOW-90*D)}
+            seen_all=set()
+            for app,v in apps.items():
+             roots=[]
+             for p in sorted(set(v['roots']),key=len):
+              q=Path(p)
+              if q.is_dir() and not q.is_symlink() and q.resolve()==q and not any(q.is_relative_to(x) for x in roots):roots.append(q)
+             rows=[];kinds={};errors=0;symlinks=0
+             for root in roots:
+              dev=root.stat().st_dev
+              def onerror(e):
+               global errors
+               errors+=1
+              for cur,dirs,files in os.walk(root,followlinks=False,onerror=onerror):
+               base=Path(cur)
+               kept=[]
+               for name in dirs:
+                try:
+                 st=(base/name).lstat()
+                 if stat.S_ISLNK(st.st_mode):symlinks+=1
+                 elif st.st_dev==dev and stat.S_ISDIR(st.st_mode):kept.append(name)
+                except OSError:errors+=1
+               dirs[:]=kept
+               for name in files:
+                try:
+                 st=(base/name).lstat()
+                 if stat.S_ISLNK(st.st_mode):symlinks+=1;continue
+                 if st.st_dev!=dev or not stat.S_ISREG(st.st_mode):continue
+                 key=(st.st_dev,st.st_ino)
+                 if key in seen_all:continue
+                 seen_all.add(key)
+                 row=(st.st_mtime,st.st_blocks*512);rows.append(row);kinds.setdefault(classic(name),[]).append(row)
+                except OSError:errors+=1
+             root=Path(v['release']);release=[]
+             if root.is_dir() and not root.is_symlink():
+              current=Path(v['active']).resolve() if v['active'] else None
+              dirs=[q for q in root.iterdir() if re.fullmatch('[0-9a-f]{40}',q.name) and q.is_dir() and not q.is_symlink()]
+              dirs.sort(key=lambda q:q.stat().st_mtime,reverse=True)
+              for i,q in enumerate(dirs[:30]):
+               try:
+                n=int(subprocess.check_output(['du','-x','-s','-B1',str(q)],stderr=subprocess.DEVNULL,timeout=20).split()[0])
+                release.append({'commit':q.name,'modified':date(q.stat().st_mtime),'allocated_bytes':n,'current':q==current,'keep_recent':i<3})
+               except Exception:errors+=1
+             else:dirs=[]
+             print('APP_BACKUP_CENSUS='+json.dumps({'app':app,'roots_found':len(roots),'backup_files':summarize(rows),'categories':{k:summarize(r) for k,r in kinds.items()},'skipped_symlinks':symlinks,'errors':errors,'deployment_copies':len(dirs),'release_inventory':release},sort_keys=True),flush=True)
+            print('READ_ONLY_METADATA_CENSUS_COMPLETE=true',flush=True)
+            PYCODE
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then /usr/bin/python3 "$helper"; else sudo -n /usr/bin/python3 "$helper"; fi
