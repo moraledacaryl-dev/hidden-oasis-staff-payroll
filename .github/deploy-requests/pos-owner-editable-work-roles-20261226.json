@@ -1,0 +1,14 @@
+{
+  "target": "pos-owner-editable-work-roles-code-only-production",
+  "release_sha": "bfcfc2a2d9bc5643e1df7f82c5cb1d337f05ac22",
+  "reviewed_candidate": "6730f3bac8827945068dda8169930a2bd1a5ab52",
+  "release_tree": "719b000e31bcb8a0faf3395b614051ed873a0d70",
+  "previous_pos_sha": "7782111cf957c43078c6de307cfbb8e1a5357dcd",
+  "previous_tree": "aabb7b0cc2f4ef764b90a17e366c41b2f450fb2b",
+  "schema_revision": "0017_breakfast_drink_task",
+  "owner_approved_release": true,
+  "create_employee_accounts": false,
+  "enable_overnight_breakfast": false,
+  "enable_stock_deductions": false,
+  "financial_data_changes_authorized": false
+}
