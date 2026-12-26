@@ -1,0 +1,13 @@
+{
+  "target": "pos-reception-source-defaultoff-production",
+  "release_sha": "d68cc26b9648131562afd5a746b198164e8f4d5f",
+  "reviewed_candidate": "ecd861871cc0a3f788b055d40c5da4ab51edc030",
+  "release_tree": "ca52e09a19dc18d8710bb50dc36c9464e635419f",
+  "previous_pos_sha": "bfcfc2a2d9bc5643e1df7f82c5cb1d337f05ac22",
+  "schema_revision": "0017_breakfast_drink_task",
+  "owner_approved_release": true,
+  "feature_activation_authorized": false,
+  "financial_data_changes_authorized": false,
+  "staff_account_changes_authorized": false,
+  "configuration_changes_authorized": false
+}
