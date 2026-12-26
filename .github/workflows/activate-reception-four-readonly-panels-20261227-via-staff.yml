@@ -1,0 +1,611 @@
+name: Protected four-panel Reception read-only activation via Staff
+
+# Inert definition. The exact one-time owner-approved release request must
+# be added in a separate, reviewed commit AFTER all default-off releases.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/reception-verified-four-readonly-panels-20261227.json'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - name: Certify exact owner-approved scope and source release checks
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          request=.github/deploy-requests/reception-verified-four-readonly-panels-20261227.json
+          workflow=.github/workflows/activate-reception-four-readonly-panels-20261227-via-staff.yml
+          test "$(git diff --name-only "$BEFORE_SHA" "$RUN_SHA")" = "$request"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" | grep -Fx "$request" >/dev/null
+          git show "$BEFORE_SHA:$workflow" >/dev/null
+          jq -e '
+            .target=="reception_verified_four_readonly_panels" and
+            .approved_named_front_desk_count==3 and
+            .approved_beds24_property_id=="253718" and
+            .owner_approved_restricted_activation==true and
+            .enabled_sources==["pos_station_summary","staff_published_attendance","accounting_drawer_summary","accounting_booking_mirror"] and
+            .source_release_shas=={"pos":"d68cc26b9648131562afd5a746b198164e8f4d5f","accounting":"7e71672bbb4c81000380ded4549d45e5b5974176","staff":"1d62c678c475f104889f809b526a31a4e098ceaa","operations":"c2dbb254221afb97e074e7ba5a483040aec9cb43","inventory":"2981f7f73160302638201df3f7574c234989f5aa"} and
+            .financial_data_changes_authorized==false and
+            .staff_account_changes_authorized==false and
+            .direct_beds24_schedule_authorized==false and
+            .breakfast_activation_authorized==false and
+            .physical_cash_capture_authorized==false and
+            .work_sessions_authorized==false and
+            .broad_accounting_access_authorized==false
+          ' "$request" >/dev/null
+          verify() {
+            local repo="$1" sha="$2" current="$3"; shift 3
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            if [[ "$current" == true ]]; then
+              test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$sha"
+            else
+              # Staff main now contains the inert definition and request, so
+              # require the pinned certified release in its direct history.
+              git merge-base --is-ancestor "$sha" "$BEFORE_SHA"
+            fi
+            local runs name
+            runs="$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=push&per_page=100")"
+            for name in "$@"; do
+              jq -e --arg name "$name" --arg sha "$sha" '
+                [.workflow_runs[] | select(.name==$name and .head_sha==$sha and .event=="push" and .head_branch=="main")]
+                | sort_by((.run_started_at//.created_at),.id,(.run_attempt//1)) | last
+                | .status=="completed" and .conclusion=="success"
+              ' <<<"$runs" >/dev/null
+              echo "EXACT_MAIN_GATE_PASSED=$name"
+            done
+          }
+          verify moraledacaryl-dev/accounting-program-online 7e71672bbb4c81000380ded4549d45e5b5974176 true CI
+          verify moraledacaryl-dev/pos-cloud-online d68cc26b9648131562afd5a746b198164e8f4d5f true CI 'Production-equivalent CI' 'Container parity CI' 'Role matrix recertification' 'Pass 16 isolated staging runtime' 'Pass 16 isolated synthetic restore' 'Pass 16 Accounting HTTP outage and replay' 'Pass 16 Inventory HTTP outage and replay'
+          git merge-base --is-ancestor 1d62c678c475f104889f809b526a31a4e098ceaa "$BEFORE_SHA"
+          staff_runs="$(gh api "repos/moraledacaryl-dev/hidden-oasis-staff-payroll/actions/runs?head_sha=1d62c678c475f104889f809b526a31a4e098ceaa&event=push&per_page=100")"
+          jq -e --arg sha "1d62c678c475f104889f809b526a31a4e098ceaa" '
+            [.workflow_runs[] | select(.name=="Verify" and .head_sha==$sha and .event=="push" and .head_branch=="main")] as $r
+            | ($r | any(.id==52010335447 and .status=="completed" and .conclusion=="success"))
+              and ($r | all(.conclusion!="failure" and .conclusion!="timed_out"))
+          ' <<<"$staff_runs" >/dev/null
+          echo "EXACT_MAIN_GATE_PASSED=Staff Verify (52010335447)"
+          verify moraledacaryl-dev/operations-command-center c2dbb254221afb97e074e7ba5a483040aec9cb43 true Verify 'Security Audit'
+  activate:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 30
+    steps:
+      - name: Activate only four read-only sources; rollback config on failure
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 27m
+          script: |
+            set -euo pipefail
+            set +x
+            umask 077
+            helper="$(mktemp /tmp/reception-readonly-activation.XXXXXXXX.py)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'ACTIVATE_RECEPTION'
+            """Server-only guarded activation of four read-only Reception projections.
+            NO production execution is part of this template authoring task."""
+            import contextlib
+            import hashlib
+            import fcntl
+            import json
+            import os
+            import re
+            import secrets
+            import signal
+            import sqlite3
+            import stat
+            import subprocess
+            import sys
+            import tempfile
+            import time
+            from datetime import datetime, timezone
+            from pathlib import Path
+            from urllib.parse import quote, urlsplit
+            from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler, Request
+            from urllib.error import HTTPError
+            
+            PINS = {
+                "pos": "d68cc26b9648131562afd5a746b198164e8f4d5f",
+                "accounting": "7e71672bbb4c81000380ded4549d45e5b5974176",
+                "staff": "1d62c678c475f104889f809b526a31a4e098ceaa",
+                "operations": "c2dbb254221afb97e074e7ba5a483040aec9cb43",
+                "inventory": "2981f7f73160302638201df3f7574c234989f5aa",
+            }
+            PROPERTY = "253718"
+            APPROVED = [
+                ("061faa41e77bb29a8e8c2817d9d4f4f078d6a4942b3542d2da23917084eed228", "1894732274100ef7375472f0c691eced10bd4738e4d7840a8f0d7e0e9e19864f"),
+                ("ef569dc010e0aa1783c5d2169c61a3b7c5c60a98c7ff56e183c80fbe33d748f6", "b6645a4000bcc4fdd795293c627c91a7bdd4a8de52e0272bb9f53e26c6573b97"),
+                ("f39ba31e01a0ae8b4af30a55c9dc72a08963745a90a461ae1033854dcd11d3a6", "6e1f3da6cf8847b5c2ced23d0fa63272e6cd630dabe13b73f1d2666b0cb1444d"),
+            ]
+            UNITS = {
+                "pos": ("pos-backend.service", Path("/etc/hiddenoasis/pos-backend.env")),
+                "accounting": ("accounting-backend.service", Path("/etc/hiddenoasis/accounting-backend.env")),
+                "staff": ("staff-payroll-api.service", Path("/etc/hiddenoasis/staff-payroll.env")),
+                "operations": ("operations-backend.service", Path("/etc/hiddenoasis/operations.env")),
+            }
+            SOURCE_ROUTES = [
+                ("pos", "http://127.0.0.1:8100/api/kitchen/operations-summary", "https://pos.hiddenoasis.app/api/kitchen/operations-summary", "X-POS-Reception-Key", "pos"),
+                ("staff", "http://127.0.0.1:8001/api/v1/integrations/reception/staffing", "https://staff.hiddenoasis.app/api/v1/integrations/reception/staffing", "X-Staff-Reception-Key", "staff"),
+                ("drawer", "http://127.0.0.1:8000/api/integrations/reception/daily-drawer-summary", "https://accounting.hiddenoasis.app/api/integrations/reception/daily-drawer-summary", "X-Reception-Cash-Key", "drawer"),
+                ("mirror", "http://127.0.0.1:8000/api/integrations/reception/booking-source-evidence", "https://accounting.hiddenoasis.app/api/integrations/reception/booking-source-evidence", "X-Reception-Booking-Key", "mirror"),
+            ]
+            HELD = {
+                "pos": ("POS_RECEPTION_BREAKFAST_PLANS_ENABLED", "POS_BREAKFAST_PRESELECTION_ENABLED"),
+                "accounting": ("ACCOUNTING_RECEPTION_CASH_ENABLED", "ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_ENABLED", "ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED"),
+                "staff": (),
+                "operations": ("RECEPTION_ACCOUNTING_CASH_ENABLED", "RECEPTION_ACCOUNTING_BOOKING_SCHEDULE_ENABLED",
+                               "RECEPTION_BREAKFAST_PLANS_ENABLED", "RECEPTION_WORK_SESSIONS_ENABLED",
+                               "RECEPTION_PHYSICAL_CASH_ENABLED", "RECEPTION_PHYSICAL_CASH_CAPTURE_AUTHORITY",
+                               "NEXT_PUBLIC_RECEPTION_ACCOUNTING_LINK_ENABLED"),
+            }
+            HOLD_KEYS = {
+                "accounting": ("ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_BEDS24_TOKEN", "ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_KEY"),
+                "operations": ("RECEPTION_ACCOUNTING_BOOKING_SCHEDULE_KEY",),
+            }
+            PRIVATE_BACKUP = Path("/var/backups/hiddenoasis/reception-readonly-activation")
+            OPS_BACKEND = Path("/opt/operations-command-center/current/backend")
+            class Guard(RuntimeError):
+                pass
+            
+            def need(ok, label):
+                if not ok:
+                    raise Guard(label)
+            
+            def command(*args, stdin=None, env=None, cwd=None, timeout=60):
+                p = subprocess.run(args, input=stdin, text=True, capture_output=True, env=env, cwd=cwd, timeout=timeout)
+                if p.returncode:
+                    # Never surface raw tool output (could contain environment, staff or financial data).
+                    raise Guard("SERVER_COMMAND_FAILED")
+                return p.stdout.strip()
+            
+            def actual_env(unit):
+                pid = int(command("systemctl", "show", unit, "--property=MainPID", "--value"))
+                need(pid > 0, "SERVICE_NOT_RUNNING")
+                out = {}
+                for entry in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
+                    key, sep, value = entry.partition(b"=")
+                    if not sep:
+                        continue
+                    key = key.decode("utf-8")
+                    need(key not in out, "DUPLICATE_RUNTIME_ENV")
+                    out[key] = value.decode("utf-8")
+                return out
+            
+            def pg(db, query):
+                need(bool(re.fullmatch(r"[A-Za-z0-9_]{1,63}", db)), "UNVERIFIED_DB_NAME")
+                sql = "BEGIN READ ONLY; SET LOCAL statement_timeout='20s'; " + query + "; ROLLBACK;"
+                return json.loads(command("sudo","-u","postgres","psql","-X","-q","-v","ON_ERROR_STOP=1","-d",db,"-At",stdin=sql,timeout=30))
+            
+            def db_scope(oe, se):
+                url = urlsplit(oe.get("DATABASE_URL", ""))
+                need(url.scheme in {"postgresql","postgresql+psycopg","postgresql+psycopg2","postgres"} and url.hostname in {None,"127.0.0.1","localhost","::1"}, "OPS_DB_NOT_VERIFIED_LOCAL")
+                need(url.path and re.fullmatch(r"[A-Za-z0-9_]{1,63}",url.path.lstrip("/")), "OPS_DB_NAME_INVALID")
+                staffdb = Path(se.get("STAFF_PAYROLL_DB_PATH","")).resolve(strict=True)
+                worker = actual_env("hiddenoasis-staff-integration-worker.service")
+                need(staffdb.is_file() and staffdb == Path(worker.get("STAFF_PAYROLL_DB_PATH","")).resolve(strict=True), "STAFF_DB_SCOPE_MISMATCH")
+                return url.path.lstrip("/"), staffdb
+            
+            def fingerprint(value):
+                return hashlib.sha256(" ".join(str(value or "").casefold().split()).encode()).hexdigest()
+            
+            def approved_scope(opsdb, staffdb):
+                # Same exact-full-name owner-approved crosswalk diagnostic #308. Aliases
+                # are ambiguity detectors only: all three actual full named logins matched.
+                rows = pg(opsdb, """SELECT COALESCE(json_agg(json_build_object('id',u.id,'name',u.name,'named_login',u.email IS NOT NULL AND length(trim(u.email))>0 AND u.password_hash IS NOT NULL)),'[]'::json) FROM users u WHERE u.is_active AND (
+                        EXISTS(SELECT 1 FROM departments d WHERE d.id=u.department_id AND d.name='Front Desk')
+                        OR EXISTS(SELECT 1 FROM user_departments ud JOIN departments d ON d.id=ud.department_id WHERE ud.user_id=u.id AND d.name='Front Desk'))""")
+                with sqlite3.connect("file:"+quote(str(staffdb),safe="/")+"?mode=ro",uri=True,timeout=10) as con:
+                    con.execute("PRAGMA query_only=ON"); con.execute("BEGIN")
+                    staff = list(con.execute("SELECT id,full_name,department FROM employees WHERE status IN ('Active','Probationary','Regular')"))
+                    links = {}
+                    used_staff = set()
+                    for full, alias in APPROVED:
+                        employees = [r for r in staff if fingerprint(r[1]) == full and str(r[2]).strip().casefold() in {"front desk","frontdesk","reception"}]
+                        exact = [r for r in rows if fingerprint(r["name"]) == full and r["named_login"]]
+                        alias_rows = [r for r in rows if fingerprint(r["name"]) == alias and r["named_login"]]
+                        need(len(employees) == len(exact) == 1 and not alias_rows, "APPROVED_FULL_NAME_AMBIGUOUS")
+                        uid, eid = exact[0]["id"], employees[0][0]
+                        need(type(uid) is int and 0 < uid < 2**31 and type(eid) is int and 0 < eid < 2**63, "CANONICAL_ID_RANGE")
+                        need(str(uid) not in links and eid not in used_staff, "AMBIGUOUS_OWNER_CROSSWALK")
+                        links[str(uid)] = str(eid)
+                        used_staff.add(eid)
+                    need(len(links) == len(used_staff) == 3, "OWNER_SCOPE_NOT_EXACT")
+                    return links
+            
+            def accounting_scope():
+                drawer = pg("hiddenoasis_erp_live", """SELECT COALESCE(json_agg(id),'[]'::json) FROM financial_accounts WHERE code='DRW-RECEPTION' AND name='Reception Vault' AND is_active AND account_type='cash_drawer' AND currency='PHP' AND subtype='front_desk_drawer' AND department='rooms'""")
+                need(len(drawer) == 1 and type(drawer[0]) is int and 0 < drawer[0] < 2**31, "EXACT_DRAWER_NOT_VERIFIED")
+                mirrored = pg("hiddenoasis_erp_live", """SELECT count(*) FROM beds24_booking_maps m JOIN bookings b ON b.id=m.local_booking_id AND b.external_source='beds24' AND b.external_booking_id=m.beds24_booking_id WHERE m.sync_status='synced' AND m.beds24_property_id='253718'""")
+                need(type(mirrored) is int and mirrored > 0, "APPROVED_PROPERTY_MIRROR_MISSING")
+                return str(drawer[0])
+            
+            class NoRedirect(HTTPRedirectHandler):
+                def redirect_request(self, *args, **kwargs):
+                    return None
+            opener = build_opener(ProxyHandler({}), NoRedirect())
+            def request(url, headers=None, json_body=False, limit=65536):
+                try:
+                    with opener.open(Request(url,headers=headers or {},method="GET"),timeout=10) as r:
+                        body = r.read(limit+1) if json_body else None
+                        need(body is None or len(body) <= limit, "BODY_TOO_LARGE")
+                        return r.status, json.loads(body) if body is not None else None, r.headers.get("Cache-Control","")
+                except HTTPError as e:
+                    # Don't read exception body or print response.
+                    return e.code, None, ""
+                except Guard:
+                    raise
+                except Exception:
+                    raise Guard("HTTP_REQUEST_FAILED") from None
+            
+            def releases():
+                need(all(re.fullmatch(r"[0-9a-f]{40}",v) for v in PINS.values()), "UNFILLED_RELEASE_PIN")
+                live = {
+                    "operations":Path("/opt/operations-command-center/current").resolve().name,
+                    "accounting":Path("/opt/accounting-current").resolve().name,
+                    "pos":command("git","-C","/opt/pos-cloud-online","rev-parse","HEAD"),
+                    "staff":Path("/opt/hiddenoasis/staff-payroll/current").resolve().name,
+                    "inventory":command("git","-C","/opt/inventory-procurement-online","rev-parse","HEAD"),
+                }
+                need(live == PINS, "LIVE_RELEASE_PIN_MISMATCH")
+                for unit,_ in UNITS.values():
+                    need(command("systemctl","is-active",unit) == "active", "SOURCE_SERVICE_NOT_ACTIVE")
+            
+            def health():
+                releases()
+                for url in (
+                    "http://127.0.0.1:8000/healthz",
+                    "http://127.0.0.1:8100/readyz",
+                    "http://127.0.0.1:8100/readyz/integrations",
+                    "http://127.0.0.1:8001/health",
+                    "http://127.0.0.1:8200/api/readyz",
+                    "http://127.0.0.1:8300/api/v1/ready",
+                ):
+                    need(request(url)[0] == 200, "HEALTH_GATE_FAILED")
+                for url, key in (("http://127.0.0.1:8100/readyz","sales_ready"),("http://127.0.0.1:8100/readyz/integrations","integrations_ready")):
+                    status, payload, _ = request(url,json_body=True)
+                    need(status==200 and isinstance(payload,dict) and payload.get(key) is True,"POS_READINESS_GATE_FAILED")
+                s, data, _ = request("http://127.0.0.1:8200/api/readyz", json_body=True)
+                need(s == 200 and isinstance(data,dict) and data.get("ready") is True and data.get("release_sha") == PINS["operations"], "OPS_READINESS_PIN_MISMATCH")
+            
+            def wait_health(url):
+                for _ in range(30):
+                    try:
+                        if request(url)[0] == 200:
+                            return
+                    except Guard:
+                        pass
+                    time.sleep(2)
+                raise Guard("RESTART_HEALTH_FAILED")
+            
+            def off(runtime, app):
+                for name in HELD[app]:
+                    need(runtime.get(name,"").strip().lower() in {"","false","0","no","off"}, "HELD_FEATURE_NOT_DISABLED")
+                for name in HOLD_KEYS.get(app,()):
+                    need(not runtime.get(name,"").strip(), "DIRECT_SCHEDULE_KEY_PRESENT")
+            
+            def planned(links, drawer, keys):
+                ids = ",".join(sorted(links,key=int))
+                result = {
+                    "pos": {"POS_RECEPTION_SUMMARY_ENABLED":"true", "POS_RECEPTION_SUMMARY_KEY":keys["pos"]},
+                    "staff": {"STAFF_RECEPTION_STATUS_ENABLED":"true", "STAFF_RECEPTION_STATUS_KEY":keys["staff"]},
+                    "accounting": {"ACCOUNTING_RECEPTION_DRAWER_SUMMARY_ENABLED":"true", "ACCOUNTING_RECEPTION_CASH_KEY":keys["drawer"],
+                                   "ACCOUNTING_RECEPTION_CASH_ACCOUNT_ID":drawer,"ACCOUNTING_RECEPTION_CASH_ACCOUNT_CODE":"DRW-RECEPTION",
+                                   "ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_ENABLED":"true","ACCOUNTING_RECEPTION_BOOKINGS_PROPERTY_ID":PROPERTY,
+                                   "ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY":keys["mirror"]},
+                    "operations": {"RECEPTION_STAFF_EMPLOYEE_LINKS_JSON":json.dumps(links,separators=(",",":"),sort_keys=True),
+                                   "RECEPTION_POS_SUMMARY_ENABLED":"true","RECEPTION_POS_SUMMARY_USER_IDS":ids,
+                                   "RECEPTION_POS_SUMMARY_URL":SOURCE_ROUTES[0][1],"RECEPTION_POS_SUMMARY_KEY":keys["pos"],
+                                   "RECEPTION_STAFFING_ENABLED":"true","RECEPTION_STAFFING_USER_IDS":ids,
+                                   "RECEPTION_STAFFING_URL":SOURCE_ROUTES[1][1],"RECEPTION_STAFFING_KEY":keys["staff"],
+                                   "RECEPTION_ACCOUNTING_DRAWER_SUMMARY_ENABLED":"true","RECEPTION_ACCOUNTING_DRAWER_SUMMARY_USER_IDS":ids,
+                                   "RECEPTION_ACCOUNTING_DRAWER_SUMMARY_URL":SOURCE_ROUTES[2][1],"RECEPTION_ACCOUNTING_CASH_KEY":keys["drawer"],
+                                   "RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_ENABLED":"true","RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_USER_IDS":ids,
+                                   "RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_URL":SOURCE_ROUTES[3][1],
+                                   "RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_KEY":keys["mirror"]},
+                }
+                return result
+            
+            def private_file(path):
+                info = path.lstat()
+                need(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not stat.S_IMODE(info.st_mode)&0o027,
+                     "ENV_NOT_ROOT_PROTECTED")
+                fd = os.open(path, os.O_RDONLY|os.O_NOFOLLOW)
+                try:
+                    checked = os.fstat(fd)
+                    need((checked.st_ino,checked.st_dev)==(info.st_ino,info.st_dev),"ENV_CHANGED_WHILE_OPENING")
+                    with os.fdopen(fd,"rb",closefd=False) as f:
+                        body=f.read(1024*1024+1)
+                    need(len(body)<=1024*1024,"ENV_TOO_LARGE")
+                    return body, info
+                finally:
+                    os.close(fd)
+            
+            def safe_dir(parent):
+                # Existing shared backup directory may be present; root-private leaf required.
+                if not parent.exists():
+                    parent.mkdir(mode=0o700,parents=False)
+                s=parent.lstat()
+                need(stat.S_ISDIR(s.st_mode) and s.st_uid==0 and stat.S_IMODE(s.st_mode)==0o700,
+                     "BACKUP_DIRECTORY_UNSAFE")
+            
+            def fsync_dir(path):
+                fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY)
+                try: os.fsync(fd)
+                finally: os.close(fd)
+            
+            def atomic(path,data,mode,uid,gid):
+                fd,tmp=tempfile.mkstemp(prefix=".reception-atomic-",dir=path.parent)
+                try:
+                    os.fchown(fd,uid,gid); os.fchmod(fd,mode)
+                    with os.fdopen(fd,"wb",closefd=False) as f:
+                        f.write(data);f.flush();os.fsync(f.fileno())
+                    os.close(fd);fd=None
+                    os.replace(tmp,path)
+                    fsync_dir(path.parent)
+                finally:
+                    if fd is not None: os.close(fd)
+                    if os.path.exists(tmp): os.unlink(tmp)
+            
+            def prepare_for_activation(envs, settings):
+                originals={}
+                for app,(unit,path) in UNITS.items():
+                    files=command("systemctl","show",unit,"--property=EnvironmentFiles","--value")
+                    need(re.search(r"(?<!\S)"+re.escape(str(path))+r"(?=\s|$)",files) is not None,"SERVICE_ENVFILE_MISMATCH")
+                    body,meta=private_file(path)
+                    text=body.decode("utf-8")
+                    existing=set(re.findall(r"(?m)^\s*(?:export\s+)?([A-Za-z_][A-Za-z_0-9]*)\s*=",text))
+                    vars=set(settings[app])
+                    # Only append when the exact new configuration was never installed.
+                    # Existing false flags can stay but not be overwritten by duplicate assignments.
+                    need(not (vars & existing) and not (vars & set(envs[app])),"TARGET_CONFIG_ALREADY_PRESENT")
+                    off(envs[app],app)
+                    for n,v in settings[app].items():
+                        need(re.fullmatch(r"[A-Z][A-Z0-9_]*",n) and isinstance(v,str) and v.isascii() and v.isprintable() and "'" not in v and "\n" not in v and "\r" not in v,"INVALID_CONFIG_VALUE")
+                    originals[app]=(body,meta)
+                return originals
+            
+            def store_backups(originals):
+                if not PRIVATE_BACKUP.parent.exists():
+                    PRIVATE_BACKUP.parent.mkdir(mode=0o700,parents=True)
+                parent_info=PRIVATE_BACKUP.parent.lstat()
+                need(stat.S_ISDIR(parent_info.st_mode) and parent_info.st_uid==0 and not stat.S_IMODE(parent_info.st_mode)&0o022,"BACKUP_PARENT_UNSAFE")
+                safe_dir(PRIVATE_BACKUP)
+                backup=Path(tempfile.mkdtemp(prefix="activation-",dir=PRIVATE_BACKUP))
+                safe_dir(backup)
+                state={"state":"prepared","files":{}}
+                for app,(body,meta) in originals.items():
+                    backupfile=backup/(app+".original")
+                    fd=os.open(backupfile,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+                    with os.fdopen(fd,"wb") as f:
+                        f.write(body);f.flush();os.fsync(f.fileno())
+                    state["files"][app]={"path":str(UNITS[app][1]),"mode":stat.S_IMODE(meta.st_mode),"uid":meta.st_uid,"gid":meta.st_gid,"sha256":hashlib.sha256(body).hexdigest()}
+                    need(backupfile.read_bytes()==body,"BACKUP_READBACK_FAILED")
+                write_state(backup,state,"prepared")
+                return backup,state
+            
+            def write_state(backup,state,phase):
+                state["state"]=phase
+                atomic(backup/"journal.json",json.dumps(state,sort_keys=True).encode()+b"\n",0o600,0,0)
+            
+            def appended_body(body,settings):
+                return body+b"\n# Owner-approved restricted Reception read-only panel activation\n"+b"".join(f"{k}='{v}'\n".encode("ascii") for k,v in settings.items())
+            
+            def append_config(app,original,settings):
+                path=UNITS[app][1]
+                body,meta=original
+                now,meta2=private_file(path)
+                need(now==body and (meta2.st_ino,meta2.st_dev)==(meta.st_ino,meta.st_dev),"ENV_CHANGED_BEFORE_WRITE")
+                # Shell and systemd both handle this single quoted, printable value syntax.
+                updated=appended_body(body,settings)
+                atomic(path,updated,stat.S_IMODE(meta.st_mode),meta.st_uid,meta.st_gid)
+                need(private_file(path)[0]==updated,"ENV_INSTALL_CHECK_FAILED")
+            
+            def runtime_config(app,settings):
+                values=actual_env(UNITS[app][0])
+                off(values,app)
+                need(all(values.get(k)==v for k,v in settings.items()),"RUNTIME_SETTING_MISMATCH")
+                return values
+            
+            def source_check(before, keys):
+                for label,local,public,header,keyid in SOURCE_ROUTES:
+                    # no credentials ever sent to public host, even on expected 403.
+                    expected=503 if before else 401
+                    need(request(local)[0]==expected,"SOURCE_UNAUTHORIZED_STATE_UNEXPECTED")
+                    need(request(local,{header:"not-authorized-"+secrets.token_hex(16)})[0]==expected,"SOURCE_WRONG_KEY_STATE_UNEXPECTED")
+                    need(request(local,{header:keys[keyid],"X-Forwarded-For":"127.0.0.1"})[0]==404,"SOURCE_FORWARDED_REQUEST_NOT_DENIED")
+                    need(request(public)[0] in {403,404},"PUBLIC_SOURCE_ROUTE_NOT_DENIED")
+                    if not before:
+                        status,body,cc=request(local,{header:keys[keyid]},json_body=True)
+                        need(status==200 and isinstance(body,dict) and "no-store" in cc.lower(),"SOURCE_NOT_READY_OR_NOT_PRIVATE")
+                        del body
+            
+            # Child executes the exact deployed Ops readers and the Reception router in a
+            # fresh PostgreSQL read-only session. No session/login is created, no HTTP
+            # staff credential is required; source reader calls are actual loopback GETs.
+            OPS_VALIDATE = r"""
+            import json,os
+            from sqlalchemy import select,text
+            from app.database import SessionLocal
+            from app import models
+            from app.routers.reception import reception
+            from app.services.reception_source_identity import canonical_staff_id,verified_employee_scope
+            links=verified_employee_scope(os.environ.get("RECEPTION_STAFF_EMPLOYEE_LINKS_JSON",""))
+            if not (len(links)==3):
+                raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+            with SessionLocal() as db:
+                db.execute(text("SET TRANSACTION READ ONLY"))
+                try:
+                    for uid,eid in links.items():
+                        u=db.get(models.User,int(uid))
+                        if not (u is not None and canonical_staff_id(db,int(uid))==eid):
+                            raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+                        p=reception(user=u,db=db)
+                        d=p.get("accounting_drawer_summary"); m=p.get("booking_source_evidence")
+                        k=p.get("pos_summary"); s=p.get("staffing")
+                        if not (isinstance(d,dict) and d.get("currency")=="PHP" and d.get("reconciliation_status") in {"missing","open","counted","reviewed","discrepancy_flagged","reversed","closed","ambiguous","unavailable"}):
+                            raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+                        if not (isinstance(m,dict) and m.get("coverage")=="partial_mirror_evidence" and m.get("complete_manifest_verified") is False and m.get("latest_linked_successful_mirror_at")):
+                            raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+                        if not (isinstance(k,dict) and set(k.get("stations",{}))=={"kitchen","cafe","bar","unclassified"} and k.get("breakfast_drinks",{}).get("state")=="disabled"):
+                            raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+                        if not (isinstance(s,dict) and s.get("schedule",{}).get("state") in {"published","partial","unavailable"} and s.get("attendance",{}).get("physical_presence_verified") is False):
+                            raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+                        b=p.get("bookings",{})
+                        if not (b.get("property_scope_only") is True and b.get("arrivals") is None and b.get("checkouts") is None):
+                            raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+                        if not (p.get("booking_schedule") is None and p.get("pending_breakfast") is None and p.get("work_session") is None and p.get("physical_cash") is None):
+                            raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+                    from app.services.reception_accounting import drawer_summary
+                    from app.services.reception_booking_source import booking_source_evidence
+                    from app.services.reception_status import pos_summary,staffing
+                    other=db.scalars(select(models.User).filter(models.User.is_active.is_(True),~models.User.id.in_([int(x) for x in links]))).first()
+                    if not (other is not None and canonical_staff_id(db,other.id) is None):
+                        raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+                    if not (drawer_summary(db,other) is None and booking_source_evidence(db,other.id) is None and pos_summary(db,other) is None and staffing(db,other) is None):
+                        raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+                finally:
+                    db.rollback()
+            print("EXACT_PROJECTION_VALIDATION_PASS")
+            """
+            
+            def validate_ops(env):
+                # Child env values never emitted and never supplied in command-line arguments.
+                need((OPS_BACKEND/".venv/bin/python").is_file(),"OPS_VENV_MISSING")
+                result=command(str(OPS_BACKEND/".venv/bin/python"),"-B","-E","-c",OPS_VALIDATE,env=env,cwd=str(OPS_BACKEND),timeout=90)
+                need(result=="EXACT_PROJECTION_VALIDATION_PASS","PROJECTION_VALIDATION_FAILED")
+            
+            def restart(app):
+                command("systemctl","restart",UNITS[app][0],timeout=90)
+                urls={"pos":"http://127.0.0.1:8100/readyz","staff":"http://127.0.0.1:8001/health",
+                      "accounting":"http://127.0.0.1:8000/healthz","operations":"http://127.0.0.1:8200/api/readyz"}
+                wait_health(urls[app])
+            
+            def restore(backup, state, touched, originals, config):
+                ok=True
+                for app in reversed(touched):
+                    try:
+                        path=UNITS[app][1]
+                        body,meta=originals[app]
+                        saved=(backup/(app+".original")).read_bytes()
+                        need(saved==body and hashlib.sha256(saved).hexdigest()==state["files"][app]["sha256"],"ROLLBACK_BACKUP_INVALID")
+                        current,_=private_file(path)
+                        # Refuse to overwrite concurrent unrelated human edits.
+                        need(current in (saved,appended_body(saved,config[app])),"ROLLBACK_CONCURRENT_FILE_EDIT")
+                        if current!=saved:
+                            atomic(path,saved,stat.S_IMODE(meta.st_mode),meta.st_uid,meta.st_gid)
+                        need(private_file(path)[0]==saved,"ROLLBACK_FILE_VERIFY_FAILED")
+                    except Exception:
+                        ok=False
+                # Restart Ops first to remove all receiver grants, then source apps.
+                for app in ("operations","accounting","staff","pos"):
+                    if app in touched:
+                        try:
+                            restart(app)
+                            rt=actual_env(UNITS[app][0])
+                            need(not(set(config[app])&set(rt)),"ROLLBACK_RUNTIME_CONFIG_PRESENT")
+                            off(rt,app)
+                        except Exception: ok=False
+                try: health()
+                except Exception: ok=False
+                try: write_state(backup,state,"rolled_back" if ok else "rollback_requires_manual_recovery")
+                except Exception: ok=False
+                print("RECEPTION_READONLY_ROLLBACK="+("VERIFIED" if ok else "NEEDS_MANUAL_RECOVERY"),flush=True)
+            
+            def interrupt(signum, frame):
+                raise Guard("ACTIVATION_INTERRUPTED")
+            
+            def main():
+                need(os.geteuid()==0,"ROOT_REQUIRED")
+                # SIGTERM/INT during activation trigger private backup rollback.
+                signal.signal(signal.SIGTERM,interrupt); signal.signal(signal.SIGINT,interrupt)
+                health()
+                envs={app:actual_env(unit) for app,(unit,_) in UNITS.items()}
+                need(envs["operations"].get("ENVIRONMENT","").lower()=="production" and envs["staff"].get("STAFF_PAYROLL_ENV","").lower()=="production","PRODUCTION_FLAG_MISSING")
+                opsdb,staffdb=db_scope(envs["operations"],envs["staff"])
+                links=approved_scope(opsdb,staffdb); drawer=accounting_scope()
+                keys={name:secrets.token_urlsafe(48) for name in ("pos","staff","drawer","mirror")}
+                all_existing={value for app in envs.values() for value in app.values()}
+                need(len(set(keys.values()))==4 and not (set(keys.values())&all_existing),"SERVICE_KEY_COLLISION")
+                config=planned(links,drawer,keys)
+                originals=prepare_for_activation(envs,config)
+                source_check(True,keys)
+                backup,state=store_backups(originals)
+                touched=[]
+                try:
+                    write_state(backup,state,"activating_sources")
+                    for app in ("pos","staff","accounting"):
+                        touched.append(app)
+                        append_config(app,originals[app],config[app])
+                        restart(app)
+                        runtime_config(app,config[app])
+                    health()
+                    source_check(False,keys)
+                    need(approved_scope(opsdb,staffdb)==links and accounting_scope()==drawer,"SOURCE_SCOPE_CHANGED")
+                    # Use exact candidate receiver settings only in the validation subprocess.
+                    child={**envs["operations"],**config["operations"],"PYTHONDONTWRITEBYTECODE":"1"}
+                    validate_ops(child)
+                    need(approved_scope(opsdb,staffdb)==links and accounting_scope()==drawer,"PRE_ACTIVATION_SCOPE_CHANGED")
+                    write_state(backup,state,"activating_operations")
+                    touched.append("operations")
+                    append_config("operations",originals["operations"],config["operations"])
+                    restart("operations")
+                    actual=runtime_config("operations",config["operations"])
+                    validate_ops({**actual,"PYTHONDONTWRITEBYTECODE":"1"})
+                    health(); source_check(False,keys)
+                    need(approved_scope(opsdb,staffdb)==links and accounting_scope()==drawer,"POST_ACTIVATION_SCOPE_CHANGED")
+                    write_state(backup,state,"activated_and_verified")
+                    print("RECEPTION_READONLY_ACTIVATION_PASS=FOUR_PANEL_SOURCES_AND_EXACT_THREE_NAMED_USERS",flush=True)
+                except BaseException:
+                    # Never let ordinary timeout signals interrupt restoration again.
+                    signal.signal(signal.SIGTERM,signal.SIG_IGN); signal.signal(signal.SIGINT,signal.SIG_IGN)
+                    restore(backup,state,touched,originals,config)
+                    raise Guard("ACTIVATION_ABORTED") from None
+            
+            if __name__=="__main__":
+                try:
+                    # Wrapper also holds the shared cross-app lock. Respect service locks
+                    # from previous exact Accounting and POS/Operations release wrappers.
+                    with contextlib.ExitStack() as stack:
+                        for name in ("/run/operations-command-center.deploy.lock",
+                                     "/run/lock/hiddenoasis-scoped-integrations.lock",
+                                     "/run/hiddenoasis-accounting-release/deployment.lock"):
+                            parent=Path(name).parent
+                            need(parent.is_dir() and parent.stat().st_uid==0,"LOCK_PARENT_INVALID")
+                            fd=os.open(name,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+                            stack.callback(os.close,fd)
+                            try: fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                            except BlockingIOError: raise Guard("ANOTHER_RELEASE_LOCK_ACTIVE") from None
+                        main()
+                except Guard as e:
+                    # Only fixed labels, never arbitrary errors or underlying exception details.
+                    known=re.fullmatch(r"[A-Z0-9_]+",str(e))
+                    print("RECEPTION_READONLY_ACTIVATION_BLOCKED="+(str(e) if known else "GUARD_FAILED"),flush=True)
+                    sys.exit(1)
+                except BaseException:
+                    print("RECEPTION_READONLY_ACTIVATION_BLOCKED=UNEXPECTED_FAILURE",flush=True)
+                    sys.exit(1)
+            ACTIVATE_RECEPTION
+            chmod 0600 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              flock -n /run/hiddenoasis-connected-workflows.release.lock /usr/bin/python3 "$helper"
+            else
+              sudo -n flock -n /run/hiddenoasis-connected-workflows.release.lock /usr/bin/python3 "$helper"
+            fi
