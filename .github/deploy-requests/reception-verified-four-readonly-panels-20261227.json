@@ -1,0 +1,26 @@
+{
+  "target": "reception_verified_four_readonly_panels",
+  "approved_named_front_desk_count": 3,
+  "approved_beds24_property_id": "253718",
+  "source_release_shas": {
+    "pos": "d68cc26b9648131562afd5a746b198164e8f4d5f",
+    "accounting": "7e71672bbb4c81000380ded4549d45e5b5974176",
+    "staff": "1d62c678c475f104889f809b526a31a4e098ceaa",
+    "operations": "c2dbb254221afb97e074e7ba5a483040aec9cb43",
+    "inventory": "2981f7f73160302638201df3f7574c234989f5aa"
+  },
+  "owner_approved_restricted_activation": true,
+  "enabled_sources": [
+    "pos_station_summary",
+    "staff_published_attendance",
+    "accounting_drawer_summary",
+    "accounting_booking_mirror"
+  ],
+  "financial_data_changes_authorized": false,
+  "staff_account_changes_authorized": false,
+  "direct_beds24_schedule_authorized": false,
+  "breakfast_activation_authorized": false,
+  "physical_cash_capture_authorized": false,
+  "work_sessions_authorized": false,
+  "broad_accounting_access_authorized": false
+}
