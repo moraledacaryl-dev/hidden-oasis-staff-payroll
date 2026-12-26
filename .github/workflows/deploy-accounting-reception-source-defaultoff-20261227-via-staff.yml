@@ -1,0 +1,236 @@
+name: Protected Accounting Reception read-only source code stage
+# TEMPLATE: replace 7e71672bbb4c81000380ded4549d45e5b5974176 with the corrected merge verified to equal the reviewed PR tree.
+# Inert until separate exact one-file activation request.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/accounting-reception-source-defaultoff-20261227.json'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - name: Certify exact reviewed read-only source and default-off request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          repo=moraledacaryl-dev/accounting-program-online
+          request=.github/deploy-requests/accounting-reception-source-defaultoff-20261227.json
+          workflow=.github/workflows/deploy-accounting-reception-source-defaultoff-20261227-via-staff.yml
+          git cat-file -e "$BEFORE_SHA:$workflow"
+          test "$(git diff --name-only "$BEFORE_SHA" "$RUN_SHA")" = "$request"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" | grep -Fx "$request" >/dev/null
+          jq -e '.target=="accounting-reception-source-defaultoff-production" and .release_sha=="7e71672bbb4c81000380ded4549d45e5b5974176" and .reviewed_candidate=="c2b1e448556117c8409f3e565d8290d8322aa4d6" and .release_tree=="b9041ba802c82b5bde06586317501fed1809f296" and .previous_accounting_sha=="564c215603d07d5db85abcf4635ef695d91676b1" and .schema_revision=="0020_breakfast_preselection" and .owner_approved_release==true and .feature_activation_authorized==false and .financial_data_changes_authorized==false and .staff_account_changes_authorized==false and .configuration_changes_authorized==false' "$request" >/dev/null
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = 7e71672bbb4c81000380ded4549d45e5b5974176
+          for sha in 7e71672bbb4c81000380ded4549d45e5b5974176 c2b1e448556117c8409f3e565d8290d8322aa4d6; do
+            test "$(gh api "repos/$repo/git/commits/$sha" --jq .tree.sha)" = b9041ba802c82b5bde06586317501fed1809f296
+          done
+          for sha in 61603479491104765a1a4ac7b3ce972cae0ab328 50dc55db55f03f5277e1389c4a82ae1e05ccf0ed; do
+            test "$(gh api "repos/$repo/git/commits/$sha" --jq .tree.sha)" = 0455259b95a1a54f271e2ec2b61b47c06435eddd
+          done
+          test "$(gh api "repos/$repo/git/commits/564c215603d07d5db85abcf4635ef695d91676b1" --jq .tree.sha)" = a5880a7c46e13ad21d2c78e2685dbe1fd85fd10d
+          verify() {
+            local sha="$1" event="$2"; shift 2
+            local runs name
+            runs="$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=$event&per_page=100")"
+            for name in "$@"; do
+              jq -e --arg name "$name" --arg sha "$sha" --arg event "$event" '
+                [.workflow_runs[]|select(.name==$name and .head_sha==$sha and .event==$event and ($event!="push" or .head_branch=="main"))] | sort_by((.run_started_at//.created_at),.id,(.run_attempt//1)) | last | .status=="completed" and .conclusion=="success"
+              ' <<<"$runs" >/dev/null
+              echo "ACCOUNTING_EXACT_GATE_PASS=$name"
+            done
+          }
+          verify 50dc55db55f03f5277e1389c4a82ae1e05ccf0ed pull_request 'CI' 'UI Visual Audit'
+          verify c2b1e448556117c8409f3e565d8290d8322aa4d6 pull_request 'CI' 'UI Visual Audit'
+          verify 7e71672bbb4c81000380ded4549d45e5b5974176 push 'CI'
+  deploy:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 120
+    steps:
+      - name: Stage exact same-schema Accounting read-only source; keep every flag off
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 110m
+          script: |
+            set -euo pipefail
+            set +x
+            helper="$(mktemp /tmp/accounting-reception-source-stage.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'RELEASE'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            shopt -s inherit_errexit
+            set +x
+            umask 077
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            app=/opt/accounting-program-online
+            old=564c215603d07d5db85abcf4635ef695d91676b1
+            new=7e71672bbb4c81000380ded4549d45e5b5974176
+            [[ "$new" =~ ^[0-9a-f]{40}$ ]]
+            olddir="/opt/accounting-releases/$old"
+            newdir="/opt/accounting-releases/$new"
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            install -d -m 0700 /run/hiddenoasis-accounting-release
+            test ! -L /run/hiddenoasis-accounting-release
+            test ! -L /run/hiddenoasis-accounting-release/deployment.lock
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            export ACCOUNTING_RELEASE_LOCK_HELD=1
+            sql() { sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d "$1" -Atqc "BEGIN READ ONLY; $2; COMMIT;"; }
+            http_status() { curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' "$1"; }
+            flag_guard() {
+              /usr/bin/python3 - <<'PYENV'
+            from pathlib import Path
+            import subprocess
+            def environ(unit):
+                pid=int(subprocess.check_output(['systemctl','show',unit,'--property=MainPID','--value'], text=True).strip())
+                assert pid>0
+                return dict(part.split(b'=',1) for part in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in part)
+            off=(b'',b'false',b'0',b'no',b'off')
+            for unit,prefixes,flags in (
+                ('accounting-backend.service',(b'ACCOUNTING_RECEPTION_',),(b'ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED',)),
+                ('accounting-operations-outbox.service',(b'ACCOUNTING_RECEPTION_',),(b'ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED',)),
+                ('pos-backend.service',(b'POS_RECEPTION_',),(b'POS_BREAKFAST_PRESELECTION_ENABLED',)),
+                ('pos-sync-worker.service',(b'POS_RECEPTION_',),(b'POS_BREAKFAST_PRESELECTION_ENABLED',)),
+                ('operations-backend.service',(b'RECEPTION_',),()),
+            ):
+                env=environ(unit)
+                assert all(v.strip().lower() in off for k,v in env.items() if k.endswith(b'_ENABLED') and any(k.startswith(p) for p in prefixes))
+                assert all(env.get(k,b'').strip().lower() in off for k in flags)
+                assert all(not v.strip() for k,v in env.items() if k.startswith(b'ACCOUNTING_RECEPTION_') and (k.endswith(b'_KEY') or k.endswith(b'_TOKEN')))
+            print('RECEPTION_SOURCE_ACTIVATIONS_OFF=true')
+            PYENV
+            }
+            runtime_guard() {
+              test "$(readlink -f /opt/accounting-current)" = "/opt/accounting-releases/$1" || return 1
+              # POS must have been staged default-off prior to this independent Accounting release.
+              test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = d68cc26b9648131562afd5a746b198164e8f4d5f || return 1
+              test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa || return 1
+              test "$(readlink -f /opt/operations-command-center/current)" = /opt/operations-command-center/releases/e86f13ed8960315d59d4a49631496322dbd51f3b || return 1
+              test "$(readlink -f /opt/hiddenoasis/staff-payroll/current)" = /opt/hiddenoasis/staff-payroll/releases/0065bb23359dca340f1cd354b1cfeb83686ce0c4 || return 1
+              test "$(sql hiddenoasis_erp_live 'SELECT version_num FROM alembic_version')" = 0020_breakfast_preselection || return 1
+              test "$(sql hiddenoasis_pos_live 'SELECT version_num FROM alembic_version')" = 0017_breakfast_drink_task || return 1
+              test "$(sql hiddenoasis_inventory_live 'SELECT version_num FROM alembic_version')" = 0042_request_departments || return 1
+              for unit in accounting-backend accounting-frontend accounting-operations-outbox accounting-beds24-reconcile.timer accounting-backup.timer pos-backend pos-frontend pos-sync-worker hiddenoasis-inventory-backend operations-backend staff-payroll-api staff-payroll-web; do
+                systemctl is-active --quiet "$unit" || return 1
+              done
+              for url in http://127.0.0.1:8000/healthz http://127.0.0.1:8100/healthz http://127.0.0.1:8100/readyz http://127.0.0.1:8100/readyz/integrations http://127.0.0.1:8300/api/v1/ready http://127.0.0.1:8200/api/readyz https://staff.hiddenoasis.app/login; do
+                test "$(http_status "$url")" = 200 || return 1
+              done
+              flag_guard || return 1
+            }
+            snapshot() {
+              # Compare privately; do not emit account records, balances, digests, or secrets.
+              sql hiddenoasis_erp_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM (SELECT id,username,role,is_active,must_change_password FROM users) t"
+              for t in roles permissions user_roles role_permissions user_permission_overrides; do
+                sql hiddenoasis_erp_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM $t t"
+              done
+              sql hiddenoasis_inventory_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM operations_stock_request_grants t"
+              sha256sum /etc/hiddenoasis/accounting-breakfast.env /etc/hiddenoasis/pos-breakfast.env /etc/hiddenoasis/operations.env /etc/hiddenoasis/inventory-backend.env /etc/hiddenoasis/inventory-frontend.env /etc/hiddenoasis/accounting-backend.env /etc/hiddenoasis/accounting-frontend.env /etc/hiddenoasis/pos-backend.env /etc/hiddenoasis/pos-frontend.env /etc/hiddenoasis/staff-payroll.env
+            }
+            runtime_guard "$old"
+            test -d "$app/.git"
+            git -C "$app" fetch --no-tags origin main
+            test "$(git -C "$app" rev-parse origin/main)" = "$new"
+            test "$(git -C "$app" rev-parse "$old^{tree}")" = a5880a7c46e13ad21d2c78e2685dbe1fd85fd10d
+            test "$(git -C "$app" rev-parse "$new^{tree}")" = b9041ba802c82b5bde06586317501fed1809f296
+            git -C "$app" merge-base --is-ancestor "$old" "$new"
+            git -C "$app" merge-base --is-ancestor 61603479491104765a1a4ac7b3ce972cae0ab328 "$new"
+            test "$(git -C "$app" diff --name-only "$old" "$new")" = "$(printf '%s\n' backend/app/api/__init__.py backend/app/api/reception_booking_schedule.py backend/app/api/reception_booking_source.py backend/app/api/reception_cash.py backend/app/api/reception_private.py backend/app/services/reception_beds24_schedule.py backend/tests/test_reception_booking_schedule.py backend/tests/test_reception_booking_source.py backend/tests/test_reception_cash.py backend/tests/test_reception_integration_key_separation.py backend/tests/test_reception_three_source_keys.py docs/reception-booking-source-evidence.md docs/reception-cash-integration.md docs/reception-live-booking-schedule-candidate.md frontend/app/bookings/page.js)"
+            test -z "$(git -C "$app" diff --name-only "$old" "$new" -- backend/alembic scripts/release scripts/dr deploy/systemd)"
+            test -d "$olddir" && test ! -L "$olddir"
+            test "$(git -C "$olddir" rev-parse HEAD)" = "$old"
+            grep -Fx 'alembic_head=0020_breakfast_preselection' "$olddir/.release-manifest" >/dev/null
+            bash "$olddir/scripts/release/verify-release.sh" "$old"
+            # Canonical activation copies previously stranded legacy evidence if present.
+            # A source-only release is not permission to migrate uploads: refuse if copy is needed.
+            /usr/bin/python3 - <<'PYUPLOAD'
+            from pathlib import Path
+            legacy=Path('/opt/accounting-program-online/backend/uploads')
+            dest=Path('/var/lib/hiddenoasis/accounting/uploads')
+            assert dest.is_dir()
+            if legacy.is_dir():
+                assert all((dest/p.name).exists() for p in legacy.iterdir() if p.is_file() and not p.is_symlink())
+            PYUPLOAD
+            before="$(snapshot)"
+            test -n "$before"
+            BACKUPS=/var/backups/hiddenoasis/accounting
+            test -d "$BACKUPS"
+            test "$(df -B1 --output=avail "$BACKUPS" | tail -n1 | tr -d ' ')" -ge 4294967296
+            test "$(df -B1 --output=avail /opt/accounting-releases | tail -n1 | tr -d ' ')" -ge 4294967296
+            pg_isready -h 127.0.0.1 -p 5432
+            test "$(sudo -u postgres psql -X -d postgres -Atqc 'SELECT pg_is_in_recovery()')" = f
+            work="$(mktemp -d /tmp/accounting-reception-exact.XXXXXXXX)"
+            trap 'rm -rf "$work"' EXIT
+            # Prepare immutable new artifact; do not reuse unrelated or dirty code.
+            if [[ -e "$newdir" || -L "$newdir" ]]; then
+              test -d "$newdir" && test ! -L "$newdir"
+              bash "$newdir/scripts/release/verify-release.sh" "$new"
+            else
+              git -C "$app" show "$new:scripts/release/prepare-release.sh" > "$work/prepare-accounting-release.sh"
+              chmod 0700 "$work/prepare-accounting-release.sh"
+              SOURCE_ROOT="$app" bash "$work/prepare-accounting-release.sh" "$new"
+            fi
+            test "$(git -C "$newdir" rev-parse HEAD)" = "$new"
+            test "$(git -C "$newdir" rev-parse HEAD^{tree})" = b9041ba802c82b5bde06586317501fed1809f296
+            grep -Fx 'alembic_head=0020_breakfast_preselection' "$newdir/.release-manifest" >/dev/null
+            runtime_guard "$old"
+            test "$(snapshot)" = "$before"
+            rollback_if_switched() {
+              if [[ "$(readlink -f /opt/accounting-current)" == "$newdir" ]]; then
+                test "$(sql hiddenoasis_erp_live 'SELECT version_num FROM alembic_version')" = 0020_breakfast_preselection
+                bash "$newdir/scripts/release/rollback-release.sh" "$old"
+                runtime_guard "$old"
+                test "$(snapshot)" = "$before"
+                echo 'ACCOUNTING_RECEPTION_SAME_SCHEMA_ROLLBACK_VERIFIED=true'
+              else
+                runtime_guard "$old"
+              fi
+            }
+            if ! bash "$newdir/scripts/release/activate-release.sh" "$new"; then
+              rollback_if_switched
+              exit 1
+            fi
+            # Post-deploy no-key endpoint checks may be public, but must never return data.
+            check_stage() {
+              runtime_guard "$new" || return 1
+              test "$(snapshot)" = "$before" || return 1
+              for endpoint in booking-source-evidence booking-schedule daily-cash daily-drawer-summary; do
+                test "$(http_status "http://127.0.0.1:8000/api/integrations/reception/$endpoint")" = 503 || return 1
+                code="$(http_status "https://accounting.hiddenoasis.app/api/integrations/reception/$endpoint")"
+                [[ "$code" == 404 ]] || return 1
+              done
+              for url in https://pos.hiddenoasis.app/login https://accounting.hiddenoasis.app/healthz https://inventory.hiddenoasis.app/api/v1/ready https://operations.hiddenoasis.app/api/readyz https://staff.hiddenoasis.app/login; do
+                curl -fLsS --max-time 25 "$url" -o /dev/null || return 1
+              done
+            }
+            if ! check_stage; then
+              rollback_if_switched
+              exit 1
+            fi
+            echo ACCOUNTING_RECEPTION_SOURCE_DEFAULT_OFF_RELEASE_PASS="$new"
+            RELEASE
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then bash "$helper"; else sudo -n bash "$helper"; fi
