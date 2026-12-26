@@ -22,6 +22,7 @@ from api.hr_records import ensure_schema as ensure_hr_schema
 from api.hr_records import router as hr_records_router
 from api.impersonation import router as impersonation_router
 from api.integrations import router as integrations_router
+from api.reception_staffing import router as reception_staffing_router
 from api.main import (
     API_PREFIX,
     PayrollPreviewRequest,
@@ -299,6 +300,7 @@ ROUTERS = (
     employees_router,
     holidays_router,
     integrations_router,
+    reception_staffing_router,
     schedule_publication_router,
     schedule_canonical_runtime_router,
     staff_published_portal_router,
