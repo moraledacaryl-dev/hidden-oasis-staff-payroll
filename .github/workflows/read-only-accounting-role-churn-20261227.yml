@@ -1,0 +1,75 @@
+name: Protected read-only Accounting role-link churn check
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/read-only-accounting-role-churn-20261227.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - name: Compare actual role memberships privately without writes
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 8m
+          script: |
+            set -euo pipefail
+            set +x
+            umask 077
+            helper="$(mktemp /tmp/accounting-role-churn.XXXXXXXX.py)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'PYCODE'
+            from pathlib import Path
+            import subprocess,json,time
+            def cmd(*args): return subprocess.check_output(args,stderr=subprocess.DEVNULL,text=True).strip()
+            def sql(q): return cmd('sudo','-u','postgres','psql','-X','-q','-v','ON_ERROR_STOP=1','-d','hiddenoasis_erp_live','-Atqc',"BEGIN READ ONLY; "+q+"; COMMIT;")
+            def need(v,label):
+                if not v:raise SystemExit(label)
+            need(Path('/opt/accounting-current').resolve()==Path('/opt/accounting-releases/564c215603d07d5db85abcf4635ef695d91676b1'),'ACCOUNTING_LIVE_CHANGED')
+            pid=int(cmd('systemctl','show','accounting-backend.service','--property=MainPID','--value'))
+            need(pid>0,'ACCOUNTING_PID')
+            env=dict(x.split(b'=',1) for x in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in x)
+            username=env.get(b'INTEGRATION_USERNAME',b'pos_integration').decode()
+            need(username and env.get(b'INTEGRATION_ENABLED',b'true').lower() in (b'1',b'true',b'yes',b'on'),'INTEGRATION_NOT_ENABLED')
+            cols=sql("SELECT string_agg(column_name,',' ORDER BY column_name) FROM information_schema.columns WHERE table_schema='public' AND table_name='user_roles'")
+            need(cols=='created_at,id,role_id,updated_at,user_id','UNEXPECTED_ROLE_LINK_COLUMNS')
+            def capture():
+                rows=json.loads(sql("""SELECT COALESCE(json_agg(row_to_json(t) ORDER BY user_id,role_id)::text,'[]')
+                FROM (SELECT ur.id,ur.user_id,ur.role_id,ur.created_at,ur.updated_at,u.username,u.is_active,u.role AS legacy_role,r.code AS role_code
+                      FROM user_roles ur JOIN users u ON u.id=ur.user_id JOIN roles r ON r.id=ur.role_id) t"""))
+                service=[r for r in rows if r['username']==username]
+                need(len(service)==1 and service[0]['is_active'] and service[0]['legacy_role']=='pos_integration' and service[0]['role_code']=='pos_integration','EXACT_SERVICE_ROLE_NOT_PROVEN')
+                other=[r for r in rows if r['username']!=username]
+                logical={(r['user_id'],r['role_id']) for r in rows}
+                need(len(logical)==len(rows),'DUPLICATE_ROLE_LINK')
+                return service[0],other,logical
+            a=capture()
+            churn=0
+            for _ in range(4):
+                time.sleep(10);b=capture()
+                need(a[2]==b[2],'EFFECTIVE_ROLE_MEMBERSHIP_CHANGED')
+                need(a[1]==b[1],'NONINTEGRATION_ROLE_ROWS_CHANGED')
+                keys=('user_id','role_id','username','is_active','legacy_role','role_code')
+                need(all(a[0][k]==b[0][k] for k in keys),'SERVICE_IDENTITY_ROLE_CHANGED')
+                if a[0]!=b[0]:churn+=1
+                a=b
+            print('EXACT_SERVICE_ROLE_LINK_SINGLE_ACTIVE=true',flush=True)
+            print('ALL_LOGICAL_MEMBERSHIPS_STABLE=true',flush=True)
+            print('ALL_NONINTEGRATION_ROLE_ROWS_STABLE=true',flush=True)
+            print('SERVICE_LINK_ID_OR_TIMESTAMP_CHURN_INTERVALS='+str(churn),flush=True)
+            need(churn>0,'CHURN_NOT_OBSERVED')
+            print('ONLY_EXPECTED_SERVICE_LINK_METADATA_CHURN_PROVEN=true',flush=True)
+            PYCODE
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then /usr/bin/python3 "$helper"; else sudo -n /usr/bin/python3 "$helper"; fi
