@@ -1,0 +1,128 @@
+name: Protected read-only Accounting prepared release snapshot check
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/read-only-accounting-prepared-snapshot-20261227.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - name: Verify prepared artifact and snapshot stability without changes
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 8m
+          script: |
+            set -euo pipefail
+            set +x
+            umask 077
+            helper="$(mktemp /tmp/accounting-prepared-check.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'SCRIPT'
+            #!/usr/bin/env bash
+            set -euo pipefail
+            set +x
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            old=564c215603d07d5db85abcf4635ef695d91676b1
+            new=7e71672bbb4c81000380ded4549d45e5b5974176
+            sql() { sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d "$1" -Atqc "BEGIN READ ONLY; $2; COMMIT;"; }
+            http_status() { curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' "$1"; }
+            flag_guard() {
+              /usr/bin/python3 - <<'PYENV'
+            from pathlib import Path
+            import subprocess
+            def environ(unit):
+                pid=int(subprocess.check_output(['systemctl','show',unit,'--property=MainPID','--value'], text=True).strip())
+                assert pid>0
+                return dict(part.split(b'=',1) for part in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in part)
+            off=(b'',b'false',b'0',b'no',b'off')
+            for unit,prefixes,flags in (
+                ('accounting-backend.service',(b'ACCOUNTING_RECEPTION_',),(b'ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED',)),
+                ('accounting-operations-outbox.service',(b'ACCOUNTING_RECEPTION_',),(b'ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED',)),
+                ('pos-backend.service',(b'POS_RECEPTION_',),(b'POS_BREAKFAST_PRESELECTION_ENABLED',)),
+                ('pos-sync-worker.service',(b'POS_RECEPTION_',),(b'POS_BREAKFAST_PRESELECTION_ENABLED',)),
+                ('operations-backend.service',(b'RECEPTION_',),()),
+            ):
+                env=environ(unit)
+                assert all(v.strip().lower() in off for k,v in env.items() if k.endswith(b'_ENABLED') and any(k.startswith(p) for p in prefixes))
+                assert all(env.get(k,b'').strip().lower() in off for k in flags)
+                assert all(not v.strip() for k,v in env.items() if k.startswith(b'ACCOUNTING_RECEPTION_') and (k.endswith(b'_KEY') or k.endswith(b'_TOKEN')))
+            print('RECEPTION_SOURCE_ACTIVATIONS_OFF=true')
+            PYENV
+            }
+            runtime_guard() {
+              test "$(readlink -f /opt/accounting-current)" = "/opt/accounting-releases/$1" || return 1
+              # POS must have been staged default-off prior to this independent Accounting release.
+              test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = d68cc26b9648131562afd5a746b198164e8f4d5f || return 1
+              test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa || return 1
+              test "$(readlink -f /opt/operations-command-center/current)" = /opt/operations-command-center/releases/e86f13ed8960315d59d4a49631496322dbd51f3b || return 1
+              test "$(readlink -f /opt/hiddenoasis/staff-payroll/current)" = /opt/hiddenoasis/staff-payroll/releases/0065bb23359dca340f1cd354b1cfeb83686ce0c4 || return 1
+              test "$(sql hiddenoasis_erp_live 'SELECT version_num FROM alembic_version')" = 0020_breakfast_preselection || return 1
+              test "$(sql hiddenoasis_pos_live 'SELECT version_num FROM alembic_version')" = 0017_breakfast_drink_task || return 1
+              test "$(sql hiddenoasis_inventory_live 'SELECT version_num FROM alembic_version')" = 0042_request_departments || return 1
+              for unit in accounting-backend accounting-frontend accounting-operations-outbox accounting-beds24-reconcile.timer accounting-backup.timer pos-backend pos-frontend pos-sync-worker hiddenoasis-inventory-backend operations-backend staff-payroll-api staff-payroll-web; do
+                systemctl is-active --quiet "$unit" || return 1
+              done
+              for url in http://127.0.0.1:8000/healthz http://127.0.0.1:8100/healthz http://127.0.0.1:8100/readyz http://127.0.0.1:8100/readyz/integrations http://127.0.0.1:8300/api/v1/ready http://127.0.0.1:8200/api/readyz https://staff.hiddenoasis.app/login; do
+                test "$(http_status "$url")" = 200 || return 1
+              done
+              flag_guard || return 1
+            }
+            snapshot() {
+              # Compare privately; do not emit account records, balances, digests, or secrets.
+              sql hiddenoasis_erp_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM (SELECT id,username,role,is_active,must_change_password FROM users) t"
+              for t in roles permissions user_roles role_permissions user_permission_overrides; do
+                sql hiddenoasis_erp_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM $t t"
+              done
+              sql hiddenoasis_inventory_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM operations_stock_request_grants t"
+              sha256sum /etc/hiddenoasis/accounting-breakfast.env /etc/hiddenoasis/pos-breakfast.env /etc/hiddenoasis/operations.env /etc/hiddenoasis/inventory-backend.env /etc/hiddenoasis/inventory-frontend.env /etc/hiddenoasis/accounting-backend.env /etc/hiddenoasis/accounting-frontend.env /etc/hiddenoasis/pos-backend.env /etc/hiddenoasis/pos-frontend.env /etc/hiddenoasis/staff-payroll.env
+            }
+            
+            runtime_guard "$old"
+            test "$(df -B1 --output=avail /var/backups/hiddenoasis/accounting | tail -n1 | tr -d ' ')" -ge 4294967296
+            test "$(df -B1 --output=avail /opt/accounting-releases | tail -n1 | tr -d ' ')" -ge 4294967296
+            test "$(git -C /opt/accounting-program-online rev-parse origin/main)" = "$new"
+            test "$(git -C /opt/accounting-releases/$new rev-parse HEAD^{tree})" = b9041ba802c82b5bde06586317501fed1809f296
+            before="$(snapshot)"
+            bash "/opt/accounting-releases/$old/scripts/release/verify-release.sh" "$old"
+            bash "/opt/accounting-releases/$new/scripts/release/verify-release.sh" "$new"
+            sleep 15
+            runtime_guard "$old"
+            after="$(snapshot)"
+            mapfile -t a <<<"$before"
+            mapfile -t b <<<"$after"
+            labels=(users roles permissions user_roles role_permissions user_permission_overrides inventory_operations_stock_request_grants accounting_breakfast_env pos_breakfast_env operations_env inventory_backend_env inventory_frontend_env accounting_backend_env accounting_frontend_env pos_backend_env pos_frontend_env staff_payroll_env)
+            test "${#a[@]}" = "${#labels[@]}"
+            test "${#b[@]}" = "${#labels[@]}"
+            unstable=0
+            for i in "${!labels[@]}"; do
+              if [[ "${a[$i]}" == "${b[$i]}" ]]; then
+                echo "SNAPSHOT_STABLE=${labels[$i]}"
+              else
+                echo "SNAPSHOT_CHANGED=${labels[$i]}"
+                unstable=1
+              fi
+            done
+            test "$unstable" = 0
+            echo 'ACCOUNTING_PREPARED_ARTIFACT_AND_SNAPSHOT_STABLE=true'
+            SCRIPT
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then bash "$helper"; else sudo -n bash "$helper"; fi
