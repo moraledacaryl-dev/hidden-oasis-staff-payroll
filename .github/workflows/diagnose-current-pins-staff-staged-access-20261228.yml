@@ -1,0 +1,106 @@
+name: Protected read-only current pin and Staff staged access diagnosis
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/diagnose-current-pins-staff-staged-access-20261228.yml']
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - name: Whitelist canonical activator phase and error labels only
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 3m
+          script: |
+            set -euo pipefail
+            set +x
+            sudo -n bash -s <<'DIAG'
+            set -euo pipefail
+            set +x
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199 || { echo SHARED_RELEASE_LOCK_BUSY=true; exit 1; }
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198 || { echo OCC_RELEASE_LOCK_BUSY=true; exit 1; }
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197 || { echo SCOPED_RELEASE_LOCK_BUSY=true; exit 1; }
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200 || { echo ACCOUNTING_RELEASE_LOCK_BUSY=true; exit 1; }
+            echo STAFF_RUNTIME_SHA="$(basename "$(readlink -f /opt/hiddenoasis/staff-payroll/current)")"
+            echo STAFF_DEPLOYED_SHA="$(cat /var/lib/hiddenoasis/staff-payroll/deployed-sha)"
+            echo OCC_RUNTIME_SHA="$(basename "$(readlink -f /opt/operations-command-center/current)")"
+            echo ACCOUNTING_RUNTIME_SHA="$(basename "$(readlink -f /opt/accounting-current)")"
+            echo ACCOUNTING_RUNTIME_SOURCE_SHA="$(git -C /opt/accounting-current rev-parse HEAD)"
+            echo POS_RUNTIME_SHA="$(git -C /opt/pos-cloud-online rev-parse HEAD)"
+            echo INVENTORY_RUNTIME_SHA="$(git -C /opt/inventory-procurement-online rev-parse HEAD)"
+            healthy=true
+            for unit in staff-payroll-api staff-payroll-web hiddenoasis-staff-integration-worker operations-backend operations-frontend accounting-backend accounting-frontend pos-backend pos-frontend hiddenoasis-inventory-backend; do
+              if systemctl is-active --quiet "$unit"; then echo SERVICE_HEALTH "$unit" active; else echo SERVICE_HEALTH "$unit" inactive; healthy=false; fi
+            done
+            for pair in 'staff-api http://127.0.0.1:8001/health' 'staff-web http://127.0.0.1:3001/login' 'staff-public https://staff.hiddenoasis.app/login' 'occ-public https://operations.hiddenoasis.app/api/readyz' 'accounting-public https://accounting.hiddenoasis.app/healthz' 'pos-public https://pos.hiddenoasis.app/login' 'inventory-public https://inventory.hiddenoasis.app/api/v1/ready'; do
+              name="${pair%% *}"; url="${pair#* }"
+              if curl -fLsS --max-time 20 -o /dev/null "$url" 2>/dev/null; then echo HTTP_HEALTH "$name" pass; else echo HTTP_HEALTH "$name" fail; healthy=false; fi
+            done
+            echo ALL_FIVE_HEALTH="$healthy"
+            if [[ "$(readlink -f /opt/hiddenoasis/staff-payroll/current)" != /opt/hiddenoasis/staff-payroll/releases/1d62c678c475f104889f809b526a31a4e098ceaa ]]; then
+              echo STAFF_BASELINE_CHANGED_STAGED_INSPECTION_HELD=true; exit 0
+            fi
+            python3 - <<'PY'
+            from pathlib import Path
+            import os,re,stat,subprocess,shutil
+            root=Path('/opt/hiddenoasis/staff-payroll/releases')
+            old=root/'1d62c678c475f104889f809b526a31a4e098ceaa';new=root/'09d5fed466f27f7b30b4eabb967d906e5f23b7a5'
+            logs=Path('/var/log/hiddenoasis-staff-release')
+            files=sorted((p for p in logs.glob('privacy-09d5fed466f2.*.log') if p.is_file() and not p.is_symlink() and p.stat().st_uid==0 and stat.S_IMODE(p.stat().st_mode)==0o600),key=lambda x:x.stat().st_mtime_ns,reverse=True)
+            assert files
+            tail=files[0].read_text(errors='replace').split('Activating staged release through canonical safe activator...')[-1]
+            before,_,after=tail.partition('Activation failed; restoring previous release:')
+            fixed={
+            'candidate_readiness_pass':'Runtime readiness PASS after',
+            'schema_gate_pass':'OK   schema migrations current through 8',
+            'schema_gate_fail':'FAIL schema migration gate:',
+            'post_activation_db_path_missing':'FAIL post-activation database path missing or invalid',
+            'post_activation_db_open_failed':'FAIL post-activation database could not be opened read-only',
+            'systemd_chdir_status':'status=200/CHDIR',
+            'systemd_exec_status':'status=203/EXEC',
+            'systemd_chdir_step':'Failed at step CHDIR',
+            'systemd_exec_step':'Failed at step EXEC',
+            'permission_denied':'Permission denied',
+            'permission_eacces':'EACCES',
+            'module_missing':'ModuleNotFoundError',
+            'no_module':'No module named',
+            'web_next_error':'Error: Cannot find module',
+            }
+            print('BEFORE_ROLLBACK_FIXED_LABELS',{k:v in before for k,v in fixed.items()},flush=True)
+            print('ROLLBACK_FIXED_LABELS',{'rollback_readiness_pass':'Runtime readiness PASS after' in after,'rollback_success':'Rollback runtime readiness restored.' in after},flush=True)
+            # Read only selected release runtime paths. Test traversal/readability as the
+            # actual service identity, but never run service code or access real staff data.
+            paths={'release_root':'.','api_dir':'api','api_source':'api/staff_published_portal.py','backend_python':'.venv-api/bin/python','core_dir':'core','web_root':'apps/web','standalone_dir':'apps/web/.next/standalone','standalone_server':'apps/web/.next/standalone/server.js','web_static':'apps/web/.next/standalone/.next/static','runtime_data_dir':'data','web_cache':'apps/web/.next/cache'}
+            for label,rel in paths.items():
+                row={}
+                for which,base in [('old',old),('new',new)]:
+                    p=base/rel
+                    if not p.exists():row[which]={'exists':False};continue
+                    st=p.stat()
+                    testx=subprocess.run(['sudo','-n','-u','staff-payroll','test','-x',str(p)],capture_output=True).returncode==0
+                    testr=subprocess.run(['sudo','-n','-u','staff-payroll','test','-r',str(p)],capture_output=True).returncode==0
+                    row[which]={'mode':format(stat.S_IMODE(st.st_mode),'04o'),'uid':st.st_uid,'gid':st.st_gid,'service_can_read':testr,'service_can_execute_or_traverse':testx}
+                print('STAGED_ACCESS',label,row,flush=True)
+            for unit in ('staff-payroll-api.service','staff-payroll-web.service','hiddenoasis-staff-integration-worker.service'):
+                q=subprocess.run(['systemctl','show',unit,'--property=ActiveState,SubState,Result,User,Group'],capture_output=True,text=True)
+                vals=dict(l.split('=',1) for l in q.stdout.splitlines() if '=' in l)
+                print('OLD_UNIT_STATE',unit,vals,flush=True)
+            u=shutil.disk_usage(root);print('FREE_BYTES',u.free,'TOTAL_BYTES',u.total,flush=True)
+            print('READONLY_STAGED_ACCESS_DIAGNOSTIC_COMPLETE=true',flush=True)
+            
+            PY
+            DIAG
