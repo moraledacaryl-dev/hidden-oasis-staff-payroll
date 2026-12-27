@@ -97,6 +97,18 @@ jobs:
                 check('SNAPSHOT_QUERY_'+name,lambda db=db,q=q: {'digest_computed':len(sql(db,q))==32})
             for file in ('accounting-breakfast.env','pos-breakfast.env','operations.env','inventory-backend.env','inventory-frontend.env','accounting-backend.env','accounting-frontend.env','pos-backend.env','pos-frontend.env','staff-payroll.env'):
                 check('SNAPSHOT_ENV_'+file,lambda file=file: {'hash_computed':len(cmd('sha256sum','/etc/hiddenoasis/'+file).split()[0])==64})
+            def expected_service_role():
+                pid=int(cmd('systemctl','show','accounting-backend.service','--property=MainPID','--value'))
+                env=dict(x.split(b'=',1) for x in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in x)
+                username=env.get(b'INTEGRATION_USERNAME',b'pos_integration').decode()
+                rows=json.loads(sql("hiddenoasis_erp_live","""SELECT COALESCE(json_agg(row_to_json(t) ORDER BY user_id,role_id)::text,'[]')
+                    FROM (SELECT ur.user_id,ur.role_id,u.username,u.is_active,u.role AS legacy_role,r.code AS role_code
+                          FROM user_roles ur JOIN users u ON u.id=ur.user_id JOIN roles r ON r.id=ur.role_id) t"""))
+                service=[row for row in rows if row['username']==username]
+                return {'service_role_exact':len(service)==1 and service[0]['is_active'] and service[0]['legacy_role']=='pos_integration' and service[0]['role_code']=='pos_integration',
+                        'unique_links':len({(row['user_id'],row['role_id']) for row in rows})==len(rows),
+                        'integration_enabled':env.get(b'INTEGRATION_ENABLED',b'true').lower() in (b'1',b'true',b'yes',b'on')}
+            check('EXPECTED_AUTHORIZED_SERVICE_ROLE',expected_service_role)
             def capacity(path):
                 n=int(cmd('df','-B1','--output=avail',str(path)).splitlines()[-1].strip())
                 return {'available_bytes':n,'required_bytes':4294967296,'guard_pass':n>=4294967296}
