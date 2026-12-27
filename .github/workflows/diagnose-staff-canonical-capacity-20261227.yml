@@ -1,0 +1,78 @@
+name: Diagnose protected Staff canonical capacity without writes
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/diagnose-staff-canonical-capacity-20261227.yml']
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - name: Read only canonical capacity, exact existing runtime pin and old release evidence
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 3m
+          script: |
+            set -euo pipefail
+            set +x
+            sudo -n bash -s <<'DIAG'
+            set -euo pipefail
+            set +x
+            set -a
+            source /etc/hiddenoasis/staff-payroll.env
+            set +a
+            repo=/root/repos/hidden-oasis-staff-payroll
+            runtime=/opt/hiddenoasis/staff-payroll
+            test "$(readlink -f "$runtime/current")" = "$runtime/releases/1d62c678c475f104889f809b526a31a4e098ceaa"
+            test "$(cat /var/lib/hiddenoasis/staff-payroll/deployed-sha)" = 1d62c678c475f104889f809b526a31a4e098ceaa
+            test "$(readlink -f /opt/operations-command-center/current)" = /opt/operations-command-center/releases/8c2dc1f8408a5cfa4f64724c47a8caec210125d0
+            test "$(readlink -f /opt/accounting-current)" = /opt/accounting-releases/3105e7affa13779bd02200b24e73ee11228d67a6
+            test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = d68cc26b9648131562afd5a746b198164e8f4d5f
+            test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa
+            for unit in staff-payroll-api staff-payroll-web hiddenoasis-staff-integration-worker operations-backend operations-frontend accounting-backend accounting-frontend pos-backend pos-frontend hiddenoasis-inventory-backend; do systemctl is-active --quiet "$unit"; done
+            for url in http://127.0.0.1:8001/health http://127.0.0.1:3001/login https://staff.hiddenoasis.app/login https://operations.hiddenoasis.app/api/readyz https://accounting.hiddenoasis.app/healthz https://pos.hiddenoasis.app/login https://inventory.hiddenoasis.app/api/v1/ready; do curl -fLsS --max-time 20 -o /dev/null "$url"; done
+            echo FIVE_OLD_RUNTIME_PINS_AND_HEALTH_CONFIRMED=true
+            python3 - <<'PY'
+            import os, pathlib, shutil
+            path=pathlib.Path('/root/repos/hidden-oasis-staff-payroll')
+            u=shutil.disk_usage(path);v=os.statvfs(path)
+            def get(name,default):
+                try:return max(0,int(os.environ.get(name,str(default))))
+                except ValueError:return default
+            b=get('STAFF_PAYROLL_MIN_FREE_DISK_BYTES',2*1024**3)
+            p=get('STAFF_PAYROLL_MIN_FREE_DISK_PERCENT',10)
+            i=get('STAFF_PAYROLL_MIN_FREE_INODE_PERCENT',10)
+            import math
+            print('TOTAL_BYTES',u.total,'CURRENT_FREE_BYTES',u.free,'AVAILABLE_UNPRIVILEGED_BYTES',v.f_bavail*v.f_frsize,'FREE_PERCENT',int(u.free*100/u.total),'INODE_PERCENT',int(v.f_favail*100/v.f_files))
+            print('CANONICAL_BYTES_FLOOR',b,'CANONICAL_PERCENT_FLOOR',p,'CANONICAL_INODES_PERCENT_FLOOR',i,'CANONICAL_BYTES_NEEDED',max(b,math.ceil(p*u.total/100)),'BYTES_SHORT_OF_CANONICAL',max(0,max(b,math.ceil(p*u.total/100))-u.free))
+            logs=pathlib.Path('/var/log/hiddenoasis-staff-release')
+            candidates=sorted(logs.glob('privacy-09d5fed466f2.*.log'), key=lambda x:x.stat().st_mtime_ns, reverse=True)
+            if candidates:
+                import re
+                for line in candidates[0].read_text().splitlines():
+                    if re.fullmatch(r'(PASS|FAIL) early disk capacity [^\n]+: [0-9.]+ GiB free \([0-9]+%\), inodes [0-9]+% free',line):
+                        # Do not print private path; only capacity metrics.
+                        print('CANONICAL_LOG_CAPACITY',line.split(' early disk capacity ',1)[0],line.rsplit(': ',1)[-1])
+            PY
+            set +e
+            APP_ROOT="$repo" RUNTIME_BASE="$runtime" python3 "$repo/scripts/check_predeploy_disk_space.py" 2>&1 | grep -E '^(PASS|FAIL) early disk capacity |^Early disk capacity preflight passed\.|^Early disk preflight failed\.'
+            set -e
+            echo OCC_RETIRED_CANDIDATE_INSPECTION_ONLY
+            candidate=/opt/operations-command-center/releases/59435c3d2a06eba35b70e861f08a41cd168a957b
+            if [[ -d "$candidate" && ! -L "$candidate" ]]; then
+              du -s -B1 "$candidate" | awk '{print "CANDIDATE_ALLOCATED_BYTES="$1}'
+              test "$(readlink -f /opt/operations-command-center/current)" != "$candidate"
+              echo CANDIDATE_IS_NOT_CURRENT=true
+              git -C "$candidate" rev-parse HEAD
+            fi
+            echo READ_ONLY_CAPACITY_DIAGNOSTIC_COMPLETE=true
+            DIAG
