@@ -1,0 +1,372 @@
+name: Protected Operations Reception folio same-schema stage current config
+# Inert until an explicit separately reviewed exact release request is added.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/operations-reception-folio-stage-current-config-20261227.json'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - name: Certify exact reviewed default-off Reception release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          repo=moraledacaryl-dev/operations-command-center
+          request=.github/deploy-requests/operations-reception-folio-stage-current-config-20261227.json
+          workflow=.github/workflows/deploy-operations-reception-folio-stage-current-config-20261227-via-staff.yml
+          test "$(git diff --name-only "$BEFORE_SHA" "$RUN_SHA")" = "$request"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" | grep -Fx "$request" >/dev/null
+          git show "$BEFORE_SHA:$workflow" >/dev/null
+          jq -e '.target=="operations-reception-folio-stage-production" and .release_sha=="470a0faaefdea5150203b8da8a4023e29108b915" and .reviewed_candidate=="952df2dd8e11e94a8d1b60235ee42d143b962f5c" and .previous_operations_sha=="2f68c5a0ea72985c0647f7bb797eed07d43d9af6" and .owner_approved_release==true and .feature_activation_authorized==false and .financial_data_changes_authorized==false and .staff_account_changes_authorized==false and .configuration_changes_authorized==false and .schema_revision=="0024_reception_cash_observation" and .previous_schema_revision=="0024_reception_cash_observation" and .same_schema_only==true' "$request" >/dev/null
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = 470a0faaefdea5150203b8da8a4023e29108b915
+          candidate_tree="$(gh api "repos/$repo/git/commits/952df2dd8e11e94a8d1b60235ee42d143b962f5c" --jq .tree.sha)"
+          [[ "$candidate_tree" =~ ^[0-9a-f]{40}$ ]]
+          test "$(gh api "repos/$repo/git/commits/470a0faaefdea5150203b8da8a4023e29108b915" --jq .tree.sha)" = "$candidate_tree"
+          test "$(gh api "repos/$repo/git/commits/2f68c5a0ea72985c0647f7bb797eed07d43d9af6" --jq .tree.sha)" = 945970e10824c69bfe1bb26aeff6ac0dd4fe8b07
+          verify() {
+            local sha="$1" event="$2"; shift 2
+            local runs name
+            runs="$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=$event&per_page=100")"
+            for name in "$@"; do
+              jq -e --arg name "$name" --arg sha "$sha" --arg event "$event" '
+                [.workflow_runs[] | select(.name==$name and .head_sha==$sha and .event==$event and ($event!="push" or .head_branch=="main"))]
+                | sort_by((.run_started_at//.created_at),.id,(.run_attempt//1)) | last
+                | .status=="completed" and .conclusion=="success"
+              ' <<<"$runs" >/dev/null
+              echo "OPERATIONS_EXACT_GATE_PASS=$name"
+            done
+          }
+          verify 952df2dd8e11e94a8d1b60235ee42d143b962f5c pull_request 'Verify' 'Security Audit' 'Build Mac Standalone Operations Training' 'Interactive Training Smoke' 'Build Windows Standalone Training Installer' 'Saved Training Workflows' 'Build Native Operations Training Release'
+          verify 470a0faaefdea5150203b8da8a4023e29108b915 push 'Verify' 'Security Audit'
+          gh api "repos/moraledacaryl-dev/hidden-oasis-staff-payroll/actions/runs/52089914041" | jq -e '.head_sha=="085796ddec9c1f97be897d712f252548c3ce5c16" and .name=="Protected Reception Rooms and Guests private activation" and .status=="completed" and .conclusion=="success"' >/dev/null
+          gh api "repos/moraledacaryl-dev/hidden-oasis-staff-payroll/actions/runs/52095355765" | jq -e '.head_sha=="587f1d80d3e92a162b20b61b6a0f8d1b952be9d7" and .name=="Protected Accounting Reception folio same-schema stage current config" and .status=="completed" and .conclusion=="success"' >/dev/null
+  deploy:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 120
+    steps:
+      - name: Stage exact Rooms and Guests receiver, preserve four live panels
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 110m
+          script: |
+            set -euo pipefail
+            set +x
+            helper="$(mktemp /tmp/operations-reception-stage.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'RELEASE'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            shopt -s inherit_errexit
+            set +x
+            umask 077
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -w 60 199 || { echo 'RELEASE_LOCK_UNAVAILABLE'; exit 1; }
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -w 60 197 || { echo 'INTEGRATIONS_LOCK_UNAVAILABLE'; exit 1; }
+            repo=/root/repos/operations-command-center
+            app=/opt/operations-command-center
+            old=2f68c5a0ea72985c0647f7bb797eed07d43d9af6
+            new=470a0faaefdea5150203b8da8a4023e29108b915
+            [[ "$new" =~ ^[0-9a-f]{40}$ ]]
+            olddir="$app/releases/$old"
+            newdir="$app/releases/$new"
+            current="$app/current"
+            public=https://operations.hiddenoasis.app
+            backup=/root/backups/operations-command-center
+            oldschema=0024_reception_cash_observation
+            newschema=0024_reception_cash_observation
+            forwarded_status() { curl --noproxy '*' --silent --show-error --max-time 20 --header 'X-Forwarded-For: 192.0.2.1' --output /dev/null --write-out '%{http_code}' "$1"; }
+            http_status() { curl --noproxy '*' --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' "$1"; }
+            # Resolve the running Operations database without disclosing credentials.
+            opsdb="$(/usr/bin/python3 - <<'PYDB'
+            import subprocess,re
+            from pathlib import Path
+            from urllib.parse import urlsplit
+            pid=int(subprocess.check_output(['systemctl','show','operations-backend.service','--property=MainPID','--value'],text=True))
+            assert pid>0
+            env=dict(x.split(b'=',1) for x in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in x)
+            url=urlsplit(env[b'DATABASE_URL'].decode())
+            assert url.scheme in ('postgres','postgresql','postgresql+psycopg','postgresql+psycopg2')
+            assert url.hostname in (None,'127.0.0.1','localhost','::1') and url.port in (None,5432)
+            assert not url.query and not url.fragment
+            name=url.path.lstrip('/')
+            assert re.fullmatch(r'[A-Za-z0-9_]+',name)
+            print(name)
+            PYDB
+            )"
+            sql() { sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d "$1" -Atqc "BEGIN READ ONLY; $2; COMMIT;"; }
+            migration() { sql "$opsdb" 'SELECT version_num FROM alembic_version'; }
+            flag_guard() {
+              /usr/bin/python3 - <<'PYENV'
+            from pathlib import Path
+            import subprocess,json,re
+            def env(unit):
+                pid=int(subprocess.check_output(['systemctl','show',unit,'--property=MainPID','--value'],text=True).strip())
+                assert pid>0
+                return dict(part.split(b'=',1) for part in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in part)
+            off={b'',b'false',b'0',b'no',b'off'}
+            expected={
+                'accounting-backend.service':(b'ACCOUNTING_RECEPTION_', {b'ACCOUNTING_RECEPTION_DRAWER_SUMMARY_ENABLED',b'ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_ENABLED',b'ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED'}, {b'ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED'}),
+                'pos-backend.service':(b'POS_RECEPTION_', {b'POS_RECEPTION_SUMMARY_ENABLED'}, {b'POS_BREAKFAST_PRESELECTION_ENABLED'}),
+                'staff-payroll-api.service':(b'STAFF_RECEPTION_', {b'STAFF_RECEPTION_STATUS_ENABLED'},set()),
+                'operations-backend.service':(b'RECEPTION_', {b'RECEPTION_POS_SUMMARY_ENABLED',b'RECEPTION_STAFFING_ENABLED',b'RECEPTION_ACCOUNTING_DRAWER_SUMMARY_ENABLED',b'RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_ENABLED',b'RECEPTION_ACCOUNTING_BOOKING_MIRROR_LIST_ENABLED',b'RECEPTION_ACCOUNTING_BOOKING_MIRROR_OWNER_ENABLED'},set()),
+                }
+            es={}
+            for unit,(prefix,on,extra) in expected.items():
+                e=env(unit);es[unit]=e
+                assert all(e.get(k,b'')==b'true' for k in on)
+                assert all(v.strip().lower() in off for k,v in e.items() if k.startswith(prefix) and k.endswith(b'_ENABLED') and k not in on)
+                assert all(e.get(k,b'').strip().lower() in off for k in extra)
+            a=es['accounting-backend.service'];p=es['pos-backend.service'];s=es['staff-payroll-api.service'];o=es['operations-backend.service']
+            assert a[b'ACCOUNTING_RECEPTION_BOOKINGS_PROPERTY_ID']==b'253718'
+            assert not a.get(b'ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_BEDS24_TOKEN',b'').strip()
+            assert not a.get(b'ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_KEY',b'').strip()
+            assert not o.get(b'RECEPTION_ACCOUNTING_BOOKING_SCHEDULE_KEY',b'').strip()
+            assert o.get(b'RECEPTION_PHYSICAL_CASH_CAPTURE_AUTHORITY',b'').strip().lower() in off
+            ids=[x.strip() for x in o[b'RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_USER_IDS'].split(b',')]
+            assert len(ids)==len(set(ids))==3 and all(re.fullmatch(b'[1-9][0-9]{0,9}',v) for v in ids)
+            assert all(set(o[k].split(b','))==set(ids) for k in (b'RECEPTION_POS_SUMMARY_USER_IDS',b'RECEPTION_STAFFING_USER_IDS',b'RECEPTION_ACCOUNTING_DRAWER_SUMMARY_USER_IDS'))
+            links=json.loads(o[b'RECEPTION_STAFF_EMPLOYEE_LINKS_JSON']);assert set(links)=={x.decode() for x in ids}
+            keys=[a[b'ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY'],a[b'ACCOUNTING_RECEPTION_CASH_KEY'],p[b'POS_RECEPTION_SUMMARY_KEY'],s[b'STAFF_RECEPTION_STATUS_KEY']]
+            assert len(set(keys))==4 and all(len(x)>=32 for x in keys)
+            assert keys==[o[b'RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_KEY'],o[b'RECEPTION_ACCOUNTING_CASH_KEY'],o[b'RECEPTION_POS_SUMMARY_KEY'],o[b'RECEPTION_STAFFING_KEY']]
+            assert o[b'RECEPTION_ACCOUNTING_BOOKING_MIRROR_PROPERTY_ID']==b'253718'
+            assert o[b'RECEPTION_ACCOUNTING_BOOKING_MIRROR_LIST_URL']==b'http://127.0.0.1:8000/api/integrations/reception/booking-mirror-list'
+            assert re.fullmatch(b'[1-9][0-9]{0,9}',o[b'RECEPTION_ACCOUNTING_BOOKING_MIRROR_OWNER_USER_ID'])
+            print('EXISTING_FIVE_SOURCES_AND_FOLIO_DETAILS_DEFAULT_OFF=true')
+            PYENV
+            }
+            source_guard() {
+              test "$(readlink -f /opt/accounting-current)" = /opt/accounting-releases/72166dccd3c5f24d29e379d45ad1c27beae816e3 || { echo "RUNTIME_GUARD_CHECK_FAILED_157"; return 1; }
+              test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = d68cc26b9648131562afd5a746b198164e8f4d5f || { echo "RUNTIME_GUARD_CHECK_FAILED_158"; return 1; }
+              test "$(readlink -f /opt/hiddenoasis/staff-payroll/current)" = /opt/hiddenoasis/staff-payroll/releases/1d62c678c475f104889f809b526a31a4e098ceaa || { echo "RUNTIME_GUARD_CHECK_FAILED_159"; return 1; }
+              test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa || { echo "RUNTIME_GUARD_CHECK_FAILED_160"; return 1; }
+              test "$(sql hiddenoasis_erp_live 'SELECT version_num FROM alembic_version')" = 0020_breakfast_preselection || { echo "RUNTIME_GUARD_CHECK_FAILED_161"; return 1; }
+              test "$(sql hiddenoasis_pos_live 'SELECT version_num FROM alembic_version')" = 0017_breakfast_drink_task || { echo "RUNTIME_GUARD_CHECK_FAILED_162"; return 1; }
+              test "$(sql hiddenoasis_inventory_live 'SELECT version_num FROM alembic_version')" = 0042_request_departments || { echo "RUNTIME_GUARD_CHECK_FAILED_163"; return 1; }
+              for url in http://127.0.0.1:8000/healthz http://127.0.0.1:8100/readyz http://127.0.0.1:8300/api/v1/ready https://staff.hiddenoasis.app/login; do
+                test "$(http_status "$url")" = 200 || { echo "RUNTIME_GUARD_CHECK_FAILED_165"; return 1; }
+              done
+              for endpoint in booking-source-evidence daily-drawer-summary booking-mirror-list; do
+                test "$(http_status "http://127.0.0.1:8000/api/integrations/reception/$endpoint")" = 401 || { echo "RUNTIME_GUARD_CHECK_FAILED_168"; return 1; }
+                test "$(http_status "https://accounting.hiddenoasis.app/api/integrations/reception/$endpoint")" = 404 || { echo "RUNTIME_GUARD_CHECK_FAILED_169"; return 1; }
+                test "$(forwarded_status "http://127.0.0.1:8000/api/integrations/reception/$endpoint")" = 404 || { echo "RUNTIME_GUARD_CHECK_FAILED_170"; return 1; }
+              done
+              for endpoint in booking-schedule daily-cash; do
+                test "$(http_status "http://127.0.0.1:8000/api/integrations/reception/$endpoint")" = 503 || { echo "RUNTIME_GUARD_CHECK_FAILED_173"; return 1; }
+                test "$(http_status "https://accounting.hiddenoasis.app/api/integrations/reception/$endpoint")" = 404 || { echo "RUNTIME_GUARD_CHECK_FAILED_174"; return 1; }
+                test "$(forwarded_status "http://127.0.0.1:8000/api/integrations/reception/$endpoint")" = 404 || { echo "RUNTIME_GUARD_CHECK_FAILED_175"; return 1; }
+              done
+              test "$(http_status http://127.0.0.1:8100/api/kitchen/operations-summary)" = 401 || { echo "RUNTIME_GUARD_CHECK_FAILED_177"; return 1; }
+              test "$(http_status http://127.0.0.1:8100/api/kitchen/operations-breakfast-plans)" = 401 || { echo 'POS_BREAKFAST_AUTH_DENIAL_FAILED'; return 1; }
+              if ! /usr/bin/python3 - <<'POS_HELD'
+            import json
+            import subprocess
+            from pathlib import Path
+            from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+            class NoRedirect(HTTPRedirectHandler):
+                def redirect_request(self, *args, **kwargs):
+                    return None
+
+            try:
+                pid = int(subprocess.check_output(["systemctl", "show", "pos-backend.service", "--property=MainPID", "--value"]))
+                assert pid > 0
+                runtime = dict(entry.split(b"=", 1) for entry in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in entry)
+                request = Request("http://127.0.0.1:8100/api/kitchen/operations-breakfast-plans",
+                                  headers={"X-POS-Reception-Key": runtime[b"POS_RECEPTION_SUMMARY_KEY"].decode("ascii")})
+                with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=8) as response:
+                    data = json.loads(response.read(8192))
+                    assert response.status == 200 and "no-store" in response.headers.get("Cache-Control", "")
+                assert len(data["days"]) == 2 and all(row["state"] == "disabled" for row in data["days"])
+            except Exception:
+                raise SystemExit(1) from None
+            POS_HELD
+              then echo 'POS_BREAKFAST_AUTHORIZED_DISABLED_GUARD_FAILED'; return 1; fi
+              echo 'POS_BREAKFAST_DENIAL_AND_DISABLED_STATE_VERIFIED=true'
+              test "$(http_status http://127.0.0.1:8001/api/v1/integrations/reception/staffing)" = 401 || { echo "RUNTIME_GUARD_CHECK_FAILED_179"; return 1; }
+            }
+            current_config_guard() {
+              /usr/bin/python3 - <<'PYCONFIG'
+            import hashlib,json,re,stat,subprocess
+            from pathlib import Path
+            def private(p,directory=False):
+                info=p.lstat()
+                assert info.st_uid==0 and not stat.S_IMODE(info.st_mode)&0o027
+                assert stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
+                return p
+            root=private(Path('/var/backups/hiddenoasis/reception-room-list-activation'),True)
+            current=private(Path('/etc/hiddenoasis/operations.env')).read_bytes()
+            pid=int(subprocess.check_output(['systemctl','show','operations-backend.service','--property=MainPID','--value'],text=True))
+            env=dict(part.split(b'=',1) for part in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in part)
+            keys=('RECEPTION_ACCOUNTING_BOOKING_MIRROR_LIST_ENABLED','RECEPTION_ACCOUNTING_BOOKING_MIRROR_PROPERTY_ID','RECEPTION_ACCOUNTING_BOOKING_MIRROR_LIST_URL','RECEPTION_ACCOUNTING_BOOKING_MIRROR_OWNER_ENABLED','RECEPTION_ACCOUNTING_BOOKING_MIRROR_OWNER_USER_ID')
+            values=[env[k.encode()].decode('ascii') for k in keys]
+            assert values[:4]==['true','253718','http://127.0.0.1:8000/api/integrations/reception/booking-mirror-list','true']
+            assert re.fullmatch(r'[1-9][0-9]{0,9}',values[4])
+            def propose(body):
+                text=body.decode('utf-8')
+                for key,value in zip(keys,values):
+                    matches=list(re.finditer(rf"(?m)^[ \t]*(?:export[ \t]+)?{key}[ \t]*=[ \t]*([^\r\n]*)$",text))
+                    if matches:
+                        m=matches[0];old=m.group(1).strip()
+                        assert len(matches)==1 and key.endswith('_ENABLED') and old.strip("'\"").lower() in {'','false','0','no','off'} and "\\" not in old and "#" not in old
+                        text=text[:m.start()]+f"{key}='{value}'"+text[m.end():]
+                    else:
+                        text+=f"\n{key}='{value}'\n"
+                return text.encode('utf-8')
+            matches=[]
+            for d in root.glob('activation-*'):
+                try:
+                    private(d,True)
+                    p=private(d/'operations.original')
+                    j=json.loads(private(d/'journal.json').read_text())
+                    old=p.read_bytes()
+                    assert j['state']=='activated_and_verified' and j['files']['operations']['path']=='/etc/hiddenoasis/operations.env'
+                    assert hashlib.sha256(old).hexdigest()==j['files']['operations']['sha256']
+                    assert current==propose(old)
+                    matches.append(p)
+                except (AssertionError,FileNotFoundError,KeyError,ValueError,TypeError): continue
+            assert len(matches)==1, 'CURRENT_OPERATIONS_CONFIG_NOT_EXACT_AUTHORIZED_DELTA'
+            print('CURRENT_OPERATIONS_CONFIG_AUTHORIZED_ROOM_ACTIVATION_ATTESTED=true')
+            PYCONFIG
+            }
+            named_projection_guard() {
+              /usr/bin/python3 - <<'PYPROJ'
+            import subprocess,re
+            from pathlib import Path
+            pid=int(subprocess.check_output(['systemctl','show','operations-backend.service','--property=MainPID','--value'],text=True))
+            assert pid>0
+            env=dict(part.split(b'=',1) for part in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in part)
+            env={k.decode():v.decode() for k,v in env.items()}
+            backend=Path('/opt/operations-command-center/current/backend')
+            code="import hashlib,json,os\nfrom sqlalchemy import select,text\nfrom app.database import SessionLocal\nfrom app import models\nfrom app.routers.reception import reception\nfrom app.services.reception_source_identity import canonical_staff_id,verified_employee_scope\nfrom app.services.reception_booking_mirror_list import booking_mirror_list\nfrom app.user_dto import current_user\nlinks=verified_employee_scope(os.environ.get(\"RECEPTION_STAFF_EMPLOYEE_LINKS_JSON\",\"\"))\nif not (len(links)==3):\n    raise RuntimeError(\"PROJECTION_CROSSWALK_FAILED\")\nwith SessionLocal() as db:\n    db.execute(text(\"SET TRANSACTION READ ONLY\"))\n    try:\n        owner_id=int(os.environ.get(\"RECEPTION_ACCOUNTING_BOOKING_MIRROR_OWNER_USER_ID\", \"0\"))\n        expected=1\n        named=set(map(int,links))\n        pending_password_changes=0\n        def known(bookings):\n            return (isinstance(bookings,dict) and bookings.get(\"coverage\")==\"partial_booking_mirror\"\n                    and bookings.get(\"complete_manifest_verified\") is False\n                    and isinstance(bookings.get(\"rows\"),list) and len(bookings[\"rows\"])<=100\n                    and all(not any(k.startswith(\"accounting_\") for k in row) for row in bookings[\"rows\"]))\n        for uid,eid in links.items():\n            u=db.get(models.User,int(uid))\n            if not (u is not None and canonical_staff_id(db,int(uid))==eid):\n                raise RuntimeError(\"PROJECTION_CANONICAL_ID_FAILED\")\n            p=reception(user=u,db=db)\n            account=current_user(db,u)\n            primary=next((dep.name for dep in account.departments if dep.id==account.primary_department_id),None)\n            if primary != \"Front Desk\" or str(u.role).lower() in {\"owner\",\"admin\",\"manager\"}:\n                raise RuntimeError(\"NAMED_RECEPTION_LANDING_FAILED\")\n            # This check evaluates authorization after sign-in. The separate HTTP\n            # session boundary still blocks dashboard reads until the password changes.\n            pending_password_changes += int(account.must_change_password)\n            if not known(p.get(\"booking_mirror_list\")):\n                raise RuntimeError(\"NAMED_RECEPTION_LIST_PROJECTION_FAILED\")\n            d=p.get(\"accounting_drawer_summary\"); m=p.get(\"booking_source_evidence\")\n            k=p.get(\"pos_summary\"); s=p.get(\"staffing\")\n            if not (isinstance(d,dict) and d.get(\"currency\")==\"PHP\" and d.get(\"reconciliation_status\") in {\"missing\",\"open\",\"counted\",\"reviewed\",\"discrepancy_flagged\",\"reversed\",\"closed\",\"ambiguous\",\"unavailable\"}):\n                raise RuntimeError(\"PROJECTION_DRAWER_FAILED\")\n            if not (isinstance(m,dict) and m.get(\"coverage\")==\"partial_mirror_evidence\" and m.get(\"complete_manifest_verified\") is False and m.get(\"latest_linked_successful_mirror_at\")):\n                raise RuntimeError(\"PROJECTION_BOOKING_EVIDENCE_FAILED\")\n            if not (isinstance(k,dict) and set(k.get(\"stations\",{}))=={\"kitchen\",\"cafe\",\"bar\",\"unclassified\"} and k.get(\"breakfast_drinks\",{}).get(\"state\")==\"disabled\"):\n                raise RuntimeError(\"PROJECTION_POS_FAILED\")\n            if not (isinstance(s,dict) and s.get(\"schedule\",{}).get(\"state\") in {\"published\",\"partial\",\"unavailable\"} and s.get(\"attendance\",{}).get(\"physical_presence_verified\") is False):\n                raise RuntimeError(\"PROJECTION_STAFFING_FAILED\")\n            b=p.get(\"bookings\",{})\n            if not (b.get(\"property_scope_only\") is True and b.get(\"arrivals\") is None and b.get(\"checkouts\") is None):\n                raise RuntimeError(\"PROJECTION_LEGACY_COUNTS_FAILED\")\n            if not (p.get(\"booking_schedule\") is None and p.get(\"pending_breakfast\") is None and p.get(\"work_session\") is None and p.get(\"physical_cash\") is None):\n                raise RuntimeError(\"PROJECTION_HELD_FEATURE_FAILED\")\n        owner=db.get(models.User,owner_id) if expected else None\n        if expected and not (owner and owner.is_active and owner.role==\"owner\" and\n                             hashlib.sha256((owner.email or \"\").strip().lower().encode()).hexdigest()==os.environ[\"RECEPTION_VALIDATION_OWNER_FINGERPRINT\"] and\n                             known(reception(user=owner,db=db).get(\"booking_mirror_list\"))):\n            raise RuntimeError(\"EXACT_OWNER_PROJECTION_FAILED\")\n        others=db.scalars(select(models.User.id).where(~models.User.id.in_(named | {owner_id}))).all()\n        if not others or any(booking_mirror_list(db,uid) is not None for uid in others):\n            raise RuntimeError(\"UNAPPROVED_ACCOUNT_PROJECTION_PRESENT\")\n    finally:\n        db.rollback()\nprint(\"EXACT_PROJECTION_VALIDATION_PASS:\" + str(pending_password_changes))"
+            result=subprocess.run([str(backend/'.venv/bin/python'),'-B','-E','-c',code],cwd=backend,env={**env,'RECEPTION_VALIDATION_OWNER_FINGERPRINT':'1be0d9e5b8c025f2948a150dda8314b7fa6e951962d4df128913d3706ec12c5e'},text=True,capture_output=True,timeout=90)
+            status=re.fullmatch(r"EXACT_PROJECTION_VALIDATION_PASS:([0-3])",result.stdout.strip())
+            assert result.returncode==0 and status is not None, 'NAMED_PRIVATE_PROJECTION_FAILED'
+            print('EXISTING_NAMED_AND_OWNER_PROJECTIONS_HELD_FEATURES_VERIFIED=true')
+            print('RECEPTION_NAMED_PASSWORD_CHANGES_PENDING='+status.group(1))
+            PYPROJ
+            }
+            runtime_guard() {
+              test "$(readlink -f "$current")" = "$app/releases/$1" || { echo "RUNTIME_GUARD_CHECK_FAILED_182"; return 1; }
+              test "$(migration)" = "$2" || { echo "RUNTIME_GUARD_CHECK_FAILED_183"; return 1; }
+              for unit in operations-backend operations-frontend operations-guide-reminders.timer accounting-backend accounting-frontend accounting-operations-outbox pos-backend pos-frontend pos-sync-worker hiddenoasis-inventory-backend staff-payroll-api staff-payroll-web hiddenoasis-staff-integration-worker; do
+                systemctl is-active --quiet "$unit" || { echo "RUNTIME_GUARD_CHECK_FAILED_185"; return 1; }
+              done
+              test "$(curl -fsS --max-time 15 "$public/api/readyz" | python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["ready"] is True; print(p["release_sha"])')" = "$1" || { echo "RUNTIME_GUARD_CHECK_FAILED_187"; return 1; }
+              source_guard && flag_guard && current_config_guard && named_projection_guard
+            }
+            snapshot() {
+              # Identity, authorization and configuration evidence is compared privately.
+              sql "$opsdb" "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM (SELECT id,name,email,role,is_active,department_id,must_change_password FROM users) t"
+              sql "$opsdb" "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM user_departments t"
+              sha256sum /etc/hiddenoasis/operations.env /etc/hiddenoasis/accounting-backend.env /etc/hiddenoasis/pos-backend.env /etc/hiddenoasis/accounting-breakfast.env /etc/hiddenoasis/pos-breakfast.env /etc/hiddenoasis/staff-payroll.env
+            }
+            if ! runtime_guard "$old" "$oldschema"; then echo "OPERATIONS_RUNTIME_GUARD_FAILED"; exit 1; fi
+            test -d "$olddir" && test ! -L "$olddir"
+            test ! -e "$newdir" && test ! -L "$newdir"
+            manifest_field() {
+              python3 -c 'import json,sys; v=json.load(open(sys.argv[1]))[sys.argv[2]]; assert isinstance(v,str) and v; print(v)' "$1" "$2"
+            }
+            test "$(manifest_field "$olddir/release-manifest.json" migration_head)" = "$oldschema"
+            git -C "$repo" fetch --no-tags origin main
+            test "$(git -C "$repo" rev-parse origin/main)" = "$new"
+            test "$(git -C "$repo" rev-parse "$old^{tree}")" = 945970e10824c69bfe1bb26aeff6ac0dd4fe8b07
+            test "$(git -C "$repo" rev-parse "$new^{tree}")" = "$(git -C "$repo" rev-parse "952df2dd8e11e94a8d1b60235ee42d143b962f5c^{tree}")"
+            git -C "$repo" merge-base --is-ancestor "$old" "$new"
+            test -z "$(git -C "$repo" diff --name-only "$old" "$new" -- backend/alembic)"
+            test "$(git -C "$repo" diff --name-only "$old" "$new")" = "$(printf '%s\n' backend/app/services/reception_booking_mirror_list.py backend/tests/test_reception.py frontend/app/reception/page.tsx frontend/e2e/reception.spec.ts frontend/lib/reception.ts)"
+            git -C "$repo" diff --exit-code "$old" "$new" -- scripts deployment/systemd backend/requirements.txt backend/requirements-test.txt
+            # Canonical script must not alter identities or service units as a side effect.
+            id operations >/dev/null && getent group operations >/dev/null
+            for path in /var/lib/operations-command-center/uploads /var/cache/operations-command-center/frontend; do
+              test -d "$path" && test "$(stat -c '%U:%G:%a' "$path")" = operations:operations:750
+            done
+            for unit in operations-backend.service operations-frontend.service operations-guide-reminders.service operations-guide-reminders.timer; do
+              cmp -s "$olddir/deployment/systemd/$unit" "/etc/systemd/system/$unit"
+            done
+            test -d "$backup"
+            test "$(df -B1 --output=avail "$backup" | tail -n1 | tr -d ' ')" -ge 4294967296
+            test "$(df -B1 --output=avail "$app/releases" | tail -n1 | tr -d ' ')" -ge 4294967296
+            pg_isready -h 127.0.0.1 -p 5432
+            test "$(sudo -u postgres psql -X -d postgres -Atqc 'SELECT pg_is_in_recovery()')" = f
+            before="$(snapshot)"
+            test -n "$before"
+            work="$(mktemp -d /tmp/operations-reception-exact.XXXXXXXX)"
+            trap 'rm -rf "$work"' EXIT
+            touch "$work/before"
+            for name in deploy_production.sh deploy_preflight.sh; do
+              git -C "$repo" show "$new:scripts/$name" > "$work/$name"
+            done
+            chmod 0700 "$work"/*.sh
+            backup_guard() {
+              local dump="$1" uploads="$2"
+              [[ "$dump" == "$backup/database-$new-"*.dump && "$uploads" == "$backup/uploads-$new-"*.tar.gz ]] || return 1
+              for file in "$dump" "$uploads" "$dump.sha256" "$uploads.sha256"; do
+                test -f "$file" && test ! -L "$file" && test -s "$file" && test "$file" -nt "$work/before" || return 1
+                test "$(stat -c '%U:%a' "$file")" = root:600 || return 1
+              done
+              (cd "$backup"; sha256sum -c --status "$dump.sha256"; sha256sum -c --status "$uploads.sha256") || return 1
+              pg_restore --list "$dump" >/dev/null && tar -tzf "$uploads" >/dev/null
+            }
+            rollback() {
+              # No schema changes permitted; never restore a database dump.
+              test "$(migration)" = "$oldschema" || return 1
+              if [[ "$(readlink -f "$current")" == "$newdir" ]]; then
+                exec 198>/run/operations-command-center.deploy.lock
+                flock -n 198
+                ln -sfn "$olddir" "$current"
+                systemctl restart operations-backend operations-frontend
+              fi
+              for attempt in $(seq 1 45); do
+                if runtime_guard "$old" "$oldschema"; then
+                  test "$(snapshot)" = "$before"
+                  echo 'OPERATIONS_SAME_SCHEMA_ROLLBACK_VERIFIED=true'
+                  return 0
+                fi
+                sleep 2
+              done
+              return 1
+            }
+            # Standalone child shell preserves the canonical deployment ERR trap.
+            set +e
+            bash "$work/deploy_production.sh" "$new"
+            status=$?
+            set -e
+            if [[ "$status" -ne 0 ]]; then
+              rollback
+              exit "$status"
+            fi
+            check_stage() {
+              runtime_guard "$new" "$newschema" || return 1
+              test "$(snapshot)" = "$before" || return 1
+              manifest="$newdir/release-manifest.json"
+              python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["release_sha"]==sys.argv[2] and m["migration_head"]==sys.argv[3] and m["database_backup_migration_head"]==sys.argv[4]' "$manifest" "$new" "$newschema" "$oldschema" || return 1
+              backup_guard "$(manifest_field "$manifest" database_backup)" "$(manifest_field "$manifest" uploads_backup)" || return 1
+              curl -fsSL --max-time 20 -o /dev/null "$public/reception" || return 1
+            }
+            if ! check_stage; then rollback; exit 1; fi
+            echo "OPERATIONS_RECEPTION_FOLIO_DETAILS_DEFAULT_OFF_RELEASE_PASS=$new"
+            RELEASE
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then bash "$helper"; else sudo -n bash "$helper"; fi
