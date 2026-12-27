@@ -156,6 +156,47 @@ class TrainingTests(unittest.TestCase):
                 self.flow(lesson["rule"], h, e, d)
                 self.checked(h, e)
 
+    def test_employee_preview_retains_approved_pay_and_published_schedule_without_raw_time(self):
+        from core.db import get_conn
+        from training.scenarios import exercise_path
+        from contextlib import closing
+        h, e, d = self.start("payslip", self.profile("staff"))
+        # Use fictional raw biometric evidence and private correction notes.
+        with closing(get_conn(exercise_path(e["exercise_id"]))) as c, c:
+            c.execute("UPDATE time_logs SET source='biometric', actual_in='08:11', actual_out='17:23', notes='PRIVATE_TRAINING_CORRECTION'")
+        raw = self.client.get("/api/v1/me/published-self-service", headers=h)
+        self.assertEqual(raw.status_code, 200, raw.text)
+        data = raw.json()
+        self.assertEqual(data["attendance"], [])
+        for text in ("08:11", "17:23", "PRIVATE_TRAINING_CORRECTION"):
+            self.assertNotIn(text, raw.text)
+        self.assertIn(d["wed"], raw.text)
+        pay = self.client.get("/api/v1/me/payroll", headers=h)
+        self.assertEqual(pay.status_code, 200, pay.text)
+        rows = pay.json()["items"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["regular_hours"], 8)
+        self.assertEqual(rows[0]["net_pay"], 900)
+        self.assertEqual(rows[0]["status"], "Approved")
+        denied = self.client.get("/api/v1/attendance/exceptions", headers=h,
+            params={"start_date": d["past_week"], "end_date": d["past_end"]})
+        self.assertEqual(denied.status_code, 403)
+        with closing(get_conn(exercise_path(e["exercise_id"]))) as c:
+            row = c.execute("SELECT actual_in,actual_out,notes FROM time_logs").fetchone()
+            self.assertEqual(tuple(row), ("08:11", "17:23", "PRIVATE_TRAINING_CORRECTION"))
+
+    def test_payslip_prelesson_questions_teach_own_approved_record_and_help(self):
+        from training.catalogue import BY_ID
+        from training.prelesson import Prelesson
+        lesson = BY_ID["payslip"]
+        reviewer = object.__new__(Prelesson)
+        reviewer.lessons = BY_ID
+        questions = reviewer.questions("payslip")
+        self.assertEqual(questions[0][1], "₱900")
+        self.assertEqual(questions[1][1], "yes")
+        self.assertIn("ask payroll", questions[1][0])
+        self.assertIn("Approved hours", " ".join(lesson["steps"]))
+
     def test_supervisor_can_find_and_return_incomplete_attendance(self):
         h, e, d = self.start("review-attendance", self.profile("supervisor"))
         response = self.client.get(

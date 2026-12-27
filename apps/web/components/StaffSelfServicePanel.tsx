@@ -17,7 +17,6 @@ type Employee = { id: number; name: string; employee_code?: string; department: 
 type LeaveBalance = { leave_type_id: number; leave_type_name: string; credits: number; used: number; pending: number; remaining: number | null; paid: number };
 type LeaveRequest = { id: number; leave_type_name: string; start_date: string; end_date: string; days: number; status: string; reason?: string; decision_note?: string | null };
 type HrRecord = { id: number; record_date: string; record_type: string; subject: string; severity: string; status: string; issued_by?: string | null };
-type Attendance = { work_date: string; actual_in?: string | null; actual_out?: string | null; attendance_status: string; is_absent: number; absence_type?: string | null; approved_ot_hours?: number; notes?: string | null };
 type CashAdvance = { id: number; advance_date: string; amount: number; remaining_balance: number; status: string; repayment_method?: string; deduction_per_payroll?: number };
 
 type SelfServiceData = {
@@ -29,7 +28,6 @@ type SelfServiceData = {
   leave_balances: LeaveBalance[];
   leave_requests: LeaveRequest[];
   hr_records: HrRecord[];
-  attendance: Attendance[];
   cash_advances: CashAdvance[];
 };
 
@@ -172,13 +170,12 @@ export function StaffSelfServicePanel() {
         </tbody></table></div>
       </section></MobileSection>
 
-      <MobileSection title="Attendance & cash advances" description="Recorded hours and repayment balances"><section className="staff-two-col" id="my-attendance">
+      <MobileSection title="Approved hours & cash advances" description="Approved payroll hours and repayment balances"><section className="staff-two-col" id="my-attendance">
         <article className="staff-section">
-          <header><div><h2>My attendance</h2><p>Recorded time and approved overtime.</p></div><StatusBadge label={`${data.attendance.length} records`} tone="ok" /></header>
-          <div className="table-wrap"><table className="responsive-records staff-table"><thead><tr><th>Date</th><th>Time</th><th>Status</th><th>OT</th></tr></thead><tbody>
-            {data.attendance.map((item, index) => <tr key={`${item.work_date}-${index}`}><td data-label="Date">{item.work_date}</td><td data-label="Time">{item.is_absent ? item.absence_type || "Absent" : `${item.actual_in || "—"}–${item.actual_out || "—"}`}</td><td data-label="Status"><StatusBadge label={item.attendance_status} tone={statusTone(item.attendance_status)} /></td><td data-label="OT">{Number(item.approved_ot_hours || 0).toLocaleString("en-PH")} hrs</td></tr>)}
-            {!data.attendance.length ? <tr><td colSpan={4} className="staff-empty">No attendance records.</td></tr> : null}
-          </tbody></table></div>
+          <header><div><h2>Approved hours</h2><p>Regular and overtime hours on your approved payslips.</p></div></header>
+          <div className="staff-section-body">
+            <a className="button secondary" href="#my-payslips">View my payslips →</a>
+          </div>
         </article>
 
         <article className="staff-section">

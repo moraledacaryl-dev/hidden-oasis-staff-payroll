@@ -5,7 +5,7 @@ Dates are filled from each saved exercise so updates never move an old task.
 """
 from __future__ import annotations
 
-VERSION = "2026.12.24.1"
+VERSION = "2026.12.27.1"
 PATHS = {
     "staff": "Employee", "supervisor": "General Manager", "payroll": "HR & payroll", "owner": "Owner",
 }
@@ -75,7 +75,7 @@ ALL = [
          "why": "Preserve the actual record and route the exception for an evidenced decision. Detection alone is insufficient."}),
     task("acknowledge", "My workspace", "Acknowledge your published schedule", "staff", "/me#my-schedule",
          "You are practicing as Mara. Read your published week starting {week}, then acknowledge that schedule.",
-         ["Open My schedule.", "Check the published week and shift dates.", "Use the acknowledge control for that week."],
+         ["Open My schedule.", "Check the published week and shift dates.", "Use the acknowledge control for that week. If a shift is wrong, send a request."],
          "ack", ["staff", "owner", "supervisor"]),
     task("shift-request", "My workspace", "Request a time change", "staff", "/me#my-schedule",
          "Request a Time adjustment for Mara’s Wednesday {wed} shift to 09:00–18:00 on the same date. Use reason Training transport change. Submit the request without changing the shift yourself.",
@@ -86,8 +86,8 @@ ALL = [
          ["Open Leave and check the available training credit.", "Select Vacation Leave and use the assigned date for both start and end.", "Enter the reason and submit. Check the Pending request."],
          "leave_request", ["staff", "owner", "supervisor"]),
     task("payslip", "My workspace", "Read your own payslip", "staff", "/me#my-payslips",
-         "Mara’s fictional approved payslip has ₱1,000 gross pay, ₱100 deductions, and ₱900 net pay. Review the employee copy in My payslips.",
-         ["Find the approved training run in My payslips.", "Open the employee copy and compare earnings, deductions, and net pay."],
+         "Mara’s example has 8 approved regular hours, ₱1,000 gross pay, ₱100 deductions, and ₱900 net pay. Check the employee copy in My payslips.",
+         ["Open Approved hours, then choose View my payslips.", "Open your own approved payslip. Check regular hours, overtime if shown, earnings, deductions, and net pay.", "If something looks wrong, ask payroll to check it."],
          "decision", ["staff", "owner", "payroll"], question={"prompt": "Which amount is Mara’s take-home pay in this example?", "options": ["₱1,000", "₱900", "₱100"], "answer": 1,
          "why": "Net pay is gross pay less deductions: ₱1,000 − ₱100 = ₱900. Ask payroll to investigate a discrepancy."}),
     task("approve-leave", "People & HR", "Review an employee leave request", "supervisor", "/hr",

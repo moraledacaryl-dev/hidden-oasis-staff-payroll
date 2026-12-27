@@ -44,6 +44,8 @@ class Prelesson:
                     'Payroll':'Does preparing a draft prove payroll has already been paid?'}.get(topic,'Should you bypass the responsible supervisor or Owner to finish this action faster?')
             first=(prompt+' Answer yes or no.','no')
         second=('May you use another employee’s private live password or PIN in this isolated practice? Answer yes or no.','no')
+        if lesson_id == 'payslip':
+            second=('If your approved hours or pay look wrong, should you ask payroll to check them? Answer yes or no.','yes')
         return (first,second)
 
     def state(self,learner_id,role,lesson_id,revision=None):
