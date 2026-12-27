@@ -1,0 +1,133 @@
+name: Protected read-only five-app staff and Reception grant coverage
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/read-only-five-app-staff-coverage-20261227.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  verify-live-readiness:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 12
+    steps:
+      - name: Check canonical identities, named login coverage and exact authorized Reception grants
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 10m
+          script: |
+            set -euo pipefail
+            set +x
+            umask 077
+            helper="$(mktemp /tmp/five-app-staff-coverage.XXXXXXXX.py)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'CHECK_READINESS'
+            import json,re,sqlite3,subprocess
+            from pathlib import Path
+            from urllib.parse import urlsplit
+            from collections import Counter
+            def cmd(*args,stdin=None):
+             p=subprocess.run(args,input=stdin,text=True,capture_output=True,timeout=40)
+             if p.returncode: raise RuntimeError("COMMAND_FAILED")
+             return p.stdout.strip()
+            def env(unit,keys):
+             pid=int(cmd("systemctl","show",unit,"--property=MainPID","--value"))
+             if pid<=0: raise RuntimeError("SERVICE_INACTIVE")
+             entries=dict(part.split(b"=",1) for part in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in part)
+             return {k:entries[k.encode()].decode() for k in keys}
+            def pg(db,query):
+             if not re.fullmatch(r"[A-Za-z0-9_]{1,63}",db): raise RuntimeError("DB_SCOPE")
+             return json.loads(cmd("sudo","-u","postgres","psql","-X","-q","-v","ON_ERROR_STOP=1","-d",db,"-At",stdin="BEGIN READ ONLY; SET LOCAL statement_timeout='20s'; "+query+"; ROLLBACK;"))
+            def main():
+             ops_version=Path("/opt/operations-command-center/current").resolve().name
+             if Path("/opt/hiddenoasis/staff-payroll/current").resolve().name!="1d62c678c475f104889f809b526a31a4e098ceaa" or cmd("git","-C","/opt/pos-cloud-online","rev-parse","HEAD")!="d68cc26b9648131562afd5a746b198164e8f4d5f" or Path("/opt/accounting-current").resolve().name!="72166dccd3c5f24d29e379d45ad1c27beae816e3" or ops_version not in {"2f68c5a0ea72985c0647f7bb797eed07d43d9af6","470a0faaefdea5150203b8da8a4023e29108b915"} or cmd("git","-C","/opt/inventory-procurement-online","rev-parse","HEAD")!="2981f7f73160302638201df3f7574c234989f5aa": raise RuntimeError("CURRENT_RELEASE_CHANGED")
+             normalize=lambda name:" ".join((name or "").casefold().split())
+             staff_env=env("staff-payroll-api.service",{"STAFF_PAYROLL_DB_PATH"})
+             ops_env=env("operations-backend.service",{"DATABASE_URL","RECEPTION_STAFF_EMPLOYEE_LINKS_JSON"})
+             path=Path(staff_env["STAFF_PAYROLL_DB_PATH"]).resolve(strict=True)
+             if not path.is_file(): raise RuntimeError("CANONICAL_DB_SCOPE")
+             url=urlsplit(ops_env["DATABASE_URL"])
+             if url.scheme not in {"postgresql","postgresql+psycopg","postgresql+psycopg2","postgres"} or url.hostname not in {None,"127.0.0.1","localhost","::1"}: raise RuntimeError("OPS_DB_SCOPE")
+             opsdb=url.path.lstrip("/")
+             approved=json.loads(ops_env["RECEPTION_STAFF_EMPLOYEE_LINKS_JSON"])
+             if len(approved)!=3 or any(not re.fullmatch(r"[1-9][0-9]{0,9}",str(k)) for k in approved): raise RuntimeError("RECEPTION_SCOPE")
+             with sqlite3.connect(path.as_uri()+"?mode=ro",uri=True) as con:
+              con.row_factory=sqlite3.Row
+              con.execute("PRAGMA query_only=ON")
+              roster=[dict(r) for r in con.execute("SELECT id,employee_code,full_name,status,department FROM employees WHERE status IN ('Active','Probationary','Regular')")]
+              accounts=[dict(r) for r in con.execute("SELECT id,display_name,active,employee_id FROM app_users WHERE employee_id IS NOT NULL")]
+             if not roster or any(type(r["id"]) is not int or r["id"]<=0 for r in roster): raise RuntimeError("CANONICAL_ID_INVALID")
+             staff={r["id"]:r for r in roster}
+             names={normalize(r["full_name"]):r["id"] for r in roster}
+             if len(staff)!=len(roster) or len(names)!=len(roster) or len({r["employee_code"] for r in roster})!=len(roster): raise RuntimeError("CANONICAL_COLLISION")
+             list_sql=",".join(map(str,staff))
+             text_ids=",".join("'"+str(i)+"'" for i in staff)
+             names_sql=",".join("'"+name.replace("'","''")+"'" for name in sorted(names))
+             approved_sql=",".join(str(int(k)) for k in approved)
+             def exact_source(row):return row["source_staff_id"] in staff and row["employee_code"]==staff[row["source_staff_id"]]["employee_code"] and normalize(row["display_name"])==normalize(staff[row["source_staff_id"]]["full_name"]) and bool(row["identity_active"])
+             def local_matches(rows):
+              groups={}
+              for r in rows:
+               eid=names.get(normalize(r["full_name"]))
+               if eid is not None and r["is_active"]:groups.setdefault(eid,[]).append(r)
+              return {i:g[0] for i,g in groups.items() if len(g)==1},sum(len(g)>1 for g in groups.values())
+             payroll_active={r["employee_id"] for r in accounts if r["employee_id"] in staff and r["active"]}
+             reception={i for i,r in staff.items() if normalize(r["department"]) in {"reception","front desk","frontdesk"}}
+             pos=pg("hiddenoasis_pos_live",f"""SELECT COALESCE(json_agg(row_to_json(t)),'[]'::json) FROM (
+             SELECT s.source_staff_id,s.employee_code,s.display_name,s.is_active identity_active,u.id IS NOT NULL linked,u.is_active user_active,u.full_name,u.role,u.must_change_password
+             FROM staff_identities s LEFT JOIN pos_user_staff_links l ON l.staff_identity_id=s.id LEFT JOIN users u ON u.id=l.user_id WHERE s.source_staff_id IN ({list_sql})) t""")
+             pos_exact={r["source_staff_id"] for r in pos if exact_source(r)}
+             pos_linked={r["source_staff_id"]:r for r in pos if exact_source(r) and r["linked"] and r["user_active"] and normalize(r["full_name"])==normalize(r["display_name"])}
+             inv=pg("hiddenoasis_inventory_live",f"""SELECT COALESCE(json_agg(row_to_json(t)),'[]'::json) FROM (
+             SELECT source_staff_id,employee_code,display_name,is_active identity_active FROM staff_identities WHERE source_staff_id IN ({list_sql})) t""")
+             inv_exact={r["source_staff_id"] for r in inv if exact_source(r)}
+             inv_users=pg("hiddenoasis_inventory_live",f"""SELECT COALESCE(json_agg(row_to_json(t)),'[]'::json) FROM (
+             SELECT u.full_name,u.is_active,u.role,u.password_change_required,
+             COALESCE((SELECT json_agg(DISTINCT d.code) FROM operational_access_scopes s JOIN operational_dimensions d ON d.id=s.department_id JOIN locations l ON l.id=s.location_id WHERE s.user_id=u.id AND s.is_active AND d.is_active AND l.is_active AND s.workspace_id IS NULL AND s.record_class_id IS NULL AND d.dimension_type IN ('department','outlet') AND d.code IN ('front-desk','reception','housekeeping','kitchen','cafe','bar')),'[]'::json) request_departments
+             FROM users u WHERE lower(regexp_replace(trim(COALESCE(u.full_name,'')),'[[:space:]]+',' ','g')) IN ({names_sql})) t""")
+             inv_named,inv_ambiguous=local_matches(inv_users)
+             accounting=pg("hiddenoasis_erp_live",f"""SELECT COALESCE(json_agg(row_to_json(t)),'[]'::json) FROM (
+             SELECT source_staff_id,employee_code,display_name,active identity_active FROM external_employee_references WHERE external_source='hidden_oasis_staff_payroll' AND source_staff_id IN ({text_ids})) t""")
+             acc_exact={int(r["source_staff_id"]) for r in accounting if str(r["source_staff_id"]).isdigit() and exact_source({**r,"source_staff_id":int(r["source_staff_id"])})}
+             acc_users=pg("hiddenoasis_erp_live",f"""SELECT COALESCE(json_agg(row_to_json(t)),'[]'::json) FROM (
+             SELECT full_name,is_active,role,must_change_password FROM users WHERE lower(regexp_replace(trim(COALESCE(full_name,'')),'[[:space:]]+',' ','g')) IN ({names_sql})) t""")
+             acc_named,acc_ambiguous=local_matches(acc_users)
+             occ_users=pg(opsdb,f"""SELECT COALESCE(json_agg(row_to_json(t)),'[]'::json) FROM (
+             SELECT u.id,u.name full_name,u.is_active,u.role,u.must_change_password,(u.email IS NOT NULL AND length(trim(u.email))>0 AND u.password_hash IS NOT NULL) named_login,
+             COALESCE((SELECT json_agg(x.external_user_id) FROM external_user_identities x WHERE x.user_id=u.id AND x.source_app='hidden_oasis_staff_payroll' AND x.status='active'),'[]'::json) active_links
+             FROM users u WHERE lower(regexp_replace(trim(COALESCE(u.name,'')),'[[:space:]]+',' ','g')) IN ({names_sql})) t""")
+             occ_named,occ_ambiguous=local_matches([r for r in occ_users if r["named_login"]])
+             by_account={str(r["id"]):r["employee_id"] for r in accounts if r["active"]}
+             occ_verified=set()
+             for eid,r in occ_named.items():
+              if str(r["id"]) in approved and str(approved[str(r["id"])])==str(eid):
+               occ_verified.add(eid);continue
+              candidates=set()
+              for link in r["active_links"]:
+               if str(link).isdigit() and int(link) in staff:candidates.add(int(link))
+               if by_account.get(str(link)) in staff:candidates.add(by_account[str(link)])
+              if candidates=={eid}:occ_verified.add(eid)
+             delivery=pg(opsdb,f"""SELECT json_build_object('approved_reception_enabled_grants',count(*) FILTER(WHERE g.enabled),'approved_reception_ready_grants',count(*) FILTER(WHERE g.enabled AND u.is_active AND NOT u.must_change_password)) FROM delivery_receiver_grants g JOIN users u ON u.id=g.user_id WHERE g.user_id IN ({approved_sql})""")
+             stock=pg("hiddenoasis_inventory_live",f"""SELECT json_build_object('approved_reception_with_enabled_front_desk_grant',count(DISTINCT g.operations_user_id) FILTER(WHERE g.operations_user_id IN ({approved_sql}) AND g.department_name='Front Desk' AND g.enabled AND l.is_active),'total_enabled_request_grants',count(*) FILTER(WHERE g.enabled AND l.is_active)) FROM operations_stock_request_grants g JOIN locations l ON l.id=g.location_id""")
+             out={"operations_live_release":ops_version,"canonical_active_staff":len(roster),"staff_payroll_active_employee_linked_logins":len(payroll_active),"pos_exact_active_staff_identity_count":len(pos_exact),"pos_active_named_linked_logins":len(pos_linked),"pos_first_login_pending":sum(r["must_change_password"] is True for r in pos_linked.values()),"pos_active_linked_roles":dict(Counter(r["role"] for r in pos_linked.values())),"operations_active_named_logins":len(occ_named),"operations_canonical_links_verified":len(occ_verified),"operations_named_match_ambiguous":occ_ambiguous,"operations_reception_named_count":len(set(occ_named)&reception),"operations_reception_approved_scope_count":len(approved),"inventory_exact_staff_projection_count":len(inv_exact),"inventory_active_named_only_matches":len(inv_named),"inventory_named_match_ambiguous":inv_ambiguous,"inventory_named_local_request_scope_count":sum(bool(r["request_departments"]) for r in inv_named.values()),"inventory_reception_local_named_matches":len(set(inv_named)&reception),"accounting_exact_staff_reference_count":len(acc_exact),"accounting_active_named_only_matches":len(acc_named),"accounting_named_match_ambiguous":acc_ambiguous,"accounting_reception_local_named_matches":len(set(acc_named)&reception),"accounting_active_named_roles":dict(Counter(r["role"] for r in acc_named.values())),**delivery,**stock}
+             print("FIVE_APP_STAFF_AND_RECEPTION_GRANT_COVERAGE="+json.dumps(out,sort_keys=True))
+             print("READ_ONLY_FIVE_APP_SCOPE_CHECK_COMPLETE")
+            if __name__=="__main__":
+             try: main()
+             except Exception:
+              print("READ_ONLY_FIVE_APP_SCOPE_CHECK_BLOCKED",flush=True);raise SystemExit(2)
+            CHECK_READINESS
+            chmod 0600 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              flock -n /run/hiddenoasis-connected-workflows.release.lock /usr/bin/python3 "$helper"
+            else
+              sudo -n flock -n /run/hiddenoasis-connected-workflows.release.lock /usr/bin/python3 "$helper"
+            fi
