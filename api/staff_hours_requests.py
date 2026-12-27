@@ -412,3 +412,27 @@ def guard_related_attendance_decision(conn, log:dict, user:dict, decision:str, h
             raise HTTPException(422,"Approved overtime exceeds the actual eligible worked time.")
         if hours+0.0001<float(log.get("approved_ot_hours") or 0):
             raise HTTPException(409,"Use controlled attendance correction to reduce previously approved hours.")
+
+
+def guard_schedule_actual_entry(conn, employee_id: int, work_date: str, user: dict, existing: dict | None, status: str, hours: float) -> None:
+    """A request-linked date must not bypass independent attendance review.
+
+    Ordinary attendance entry without a request is unchanged. Authorized
+    manual evidence may still be saved as Needs Review, including when
+    permission was declined or remains pending. Existing approved overtime
+    and finalized cutoff snapshots require controlled corrections.
+    """
+    if not fetchone(conn,"SELECT id FROM staff_hours_requests WHERE employee_id=? AND work_date=? LIMIT 1",(employee_id,work_date)):
+        return
+    account=_account(conn,user)
+    if int(account.get("employee_id") or 0)==employee_id:
+        raise HTTPException(403,"You cannot review your own hours.")
+    if user.get("role_key")!="payroll" and not reviewer_allowed(conn,user,employee_id):
+        raise HTTPException(403,"This employee is outside your review permissions.")
+    if locked_cutoff(conn,work_date):
+        raise HTTPException(409,"This cutoff is locked. Use controlled payroll correction.")
+    if status=="Approved" or hours>0:
+        raise HTTPException(409,"Save the actual evidence as Needs Review, then approve the worked hours in Attendance Decisions.")
+    if existing and (float(existing.get("approved_ot_hours") or 0)>0 or str(existing.get("ot_status") or "")=="Approved"
+        or fetchone(conn,"SELECT id FROM staff_hours_request_verifications WHERE time_log_id=?",(existing["id"],))):
+        raise HTTPException(409,"Existing approved hours require controlled attendance correction; do not overwrite them in the schedule popup.")
