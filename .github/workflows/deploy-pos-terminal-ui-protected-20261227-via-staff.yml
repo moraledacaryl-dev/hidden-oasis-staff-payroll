@@ -1,0 +1,290 @@
+name: Protected POS terminal UI code-only same-schema release
+# Deliberately inert until separately reviewed exact one-file activation request.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/pos-terminal-ui-protected-20261227.json'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - name: Certify exact reviewed POS terminal UI source and code-only request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          repo=moraledacaryl-dev/pos-cloud-online
+          request=.github/deploy-requests/pos-terminal-ui-protected-20261227.json
+          workflow=.github/workflows/deploy-pos-terminal-ui-protected-20261227-via-staff.yml
+          test "$(git diff --name-only "$BEFORE_SHA" "$RUN_SHA")" = "$request"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" | grep -Fx "$request" >/dev/null
+          git cat-file -e "$BEFORE_SHA:$workflow"
+          jq -e '.target=="pos-terminal-ui-production" and .release_sha=="6a8e393d8437e94d65ae182946b0118732014384" and .reviewed_candidate=="a277f0be662869b55b29d7f360da1fb0ee9974c0" and .release_tree=="68ab2fb83a233c9d28a19049b1656d97a89b93d8" and .previous_pos_sha=="d68cc26b9648131562afd5a746b198164e8f4d5f" and .schema_revision=="0017_breakfast_drink_task" and .owner_approved_release==true and .feature_activation_authorized==false and .financial_data_changes_authorized==false and .staff_account_changes_authorized==false and .configuration_changes_authorized==false' "$request" >/dev/null
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = 6a8e393d8437e94d65ae182946b0118732014384
+          for sha in 6a8e393d8437e94d65ae182946b0118732014384 a277f0be662869b55b29d7f360da1fb0ee9974c0; do
+            test "$(gh api "repos/$repo/git/commits/$sha" --jq .tree.sha)" = 68ab2fb83a233c9d28a19049b1656d97a89b93d8
+          done
+          test "$(gh api "repos/$repo/git/commits/d68cc26b9648131562afd5a746b198164e8f4d5f" --jq .tree.sha)" = ca52e09a19dc18d8710bb50dc36c9464e635419f
+          verify() {
+            local sha="$1" event="$2"; shift 2
+            local runs name
+            runs="$(gh api "repos/$repo/actions/runs?head_sha=$sha&event=$event&per_page=100")"
+            for name in "$@"; do
+              jq -e --arg name "$name" --arg sha "$sha" --arg event "$event" '
+                [.workflow_runs[]|select(.name==$name and .head_sha==$sha and .event==$event and ($event!="push" or .head_branch=="main"))] | sort_by((.run_started_at//.created_at),.id,(.run_attempt//1)) | last | .status=="completed" and .conclusion=="success"
+              ' <<<"$runs" >/dev/null
+              echo "POS_EXACT_GATE_PASS=$name"
+            done
+          }
+          checks=("CI" "Production-equivalent CI" "Container parity CI" "Role matrix recertification" "Pass 16 isolated staging runtime" "Pass 16 isolated synthetic restore" "Pass 16 Accounting HTTP outage and replay" "Pass 16 Inventory HTTP outage and replay")
+          verify a277f0be662869b55b29d7f360da1fb0ee9974c0 pull_request "${checks[@]}" "POS employee training"
+          verify 6a8e393d8437e94d65ae182946b0118732014384 push "${checks[@]}"
+  deploy:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 90
+    steps:
+      - name: Deploy exact same-schema POS terminal UI after Staff, preserving existing live and held integrations
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 80m
+          script: |
+            set -euo pipefail
+            set +x
+            helper="$(mktemp /tmp/pos-reception-source-stage.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'RELEASE'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            shopt -s inherit_errexit
+            set +x
+            umask 077
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            app=/opt/pos-cloud-online
+            old=d68cc26b9648131562afd5a746b198164e8f4d5f
+            new=6a8e393d8437e94d65ae182946b0118732014384
+            sql() {
+              sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d "$1" -Atqc "BEGIN READ ONLY; $2; COMMIT;"
+            }
+            http_status() { curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' "$1"; }
+            flag_guard() {
+              /usr/bin/python3 - <<'PYENV'
+            from pathlib import Path
+            import subprocess,json,re
+            def env(unit):
+                pid=int(subprocess.check_output(['systemctl','show',unit,'--property=MainPID','--value'],text=True).strip())
+                assert pid>0
+                return dict(part.split(b'=',1) for part in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in part)
+            off={b'',b'false',b'0',b'no',b'off'}
+            expected={
+                'accounting-backend.service':(b'ACCOUNTING_RECEPTION_', {b'ACCOUNTING_RECEPTION_DRAWER_SUMMARY_ENABLED',b'ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_ENABLED',b'ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED',b'ACCOUNTING_RECEPTION_FOLIO_DETAILS_ENABLED'}, {b'ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED'}),
+                'pos-backend.service':(b'POS_RECEPTION_', {b'POS_RECEPTION_SUMMARY_ENABLED'}, {b'POS_BREAKFAST_PRESELECTION_ENABLED'}),
+                'staff-payroll-api.service':(b'STAFF_RECEPTION_', {b'STAFF_RECEPTION_STATUS_ENABLED'},set()),
+                'operations-backend.service':(b'RECEPTION_', {b'RECEPTION_POS_SUMMARY_ENABLED',b'RECEPTION_STAFFING_ENABLED',b'RECEPTION_ACCOUNTING_DRAWER_SUMMARY_ENABLED',b'RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_ENABLED',b'RECEPTION_ACCOUNTING_BOOKING_MIRROR_LIST_ENABLED',b'RECEPTION_ACCOUNTING_BOOKING_MIRROR_OWNER_ENABLED',b'RECEPTION_ACCOUNTING_FOLIO_DETAILS_ENABLED'},set()),
+                }
+            es={}
+            for unit,(prefix,on,extra) in expected.items():
+                e=env(unit);es[unit]=e
+                assert all(e.get(k,b'')==b'true' for k in on)
+                assert all(v.strip().lower() in off for k,v in e.items() if k.startswith(prefix) and k.endswith(b'_ENABLED') and k not in on)
+                assert all(e.get(k,b'').strip().lower() in off for k in extra)
+            a=es['accounting-backend.service'];p=es['pos-backend.service'];s=es['staff-payroll-api.service'];o=es['operations-backend.service']
+            assert a[b'ACCOUNTING_RECEPTION_BOOKINGS_PROPERTY_ID']==b'253718'
+            assert not a.get(b'ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_BEDS24_TOKEN',b'').strip()
+            assert not a.get(b'ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_KEY',b'').strip()
+            assert not o.get(b'RECEPTION_ACCOUNTING_BOOKING_SCHEDULE_KEY',b'').strip()
+            assert o.get(b'RECEPTION_PHYSICAL_CASH_CAPTURE_AUTHORITY',b'').strip().lower() in off
+            ids=[x.strip() for x in o[b'RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_USER_IDS'].split(b',')]
+            assert len(ids)==len(set(ids))==3 and all(re.fullmatch(b'[1-9][0-9]{0,9}',v) for v in ids)
+            assert all(set(o[k].split(b','))==set(ids) for k in (b'RECEPTION_POS_SUMMARY_USER_IDS',b'RECEPTION_STAFFING_USER_IDS',b'RECEPTION_ACCOUNTING_DRAWER_SUMMARY_USER_IDS'))
+            links=json.loads(o[b'RECEPTION_STAFF_EMPLOYEE_LINKS_JSON']);assert set(links)=={x.decode() for x in ids}
+            keys=[a[b'ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY'],a[b'ACCOUNTING_RECEPTION_CASH_KEY'],p[b'POS_RECEPTION_SUMMARY_KEY'],s[b'STAFF_RECEPTION_STATUS_KEY']]
+            assert len(set(keys))==4 and all(len(x)>=32 for x in keys)
+            assert keys==[o[b'RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_KEY'],o[b'RECEPTION_ACCOUNTING_CASH_KEY'],o[b'RECEPTION_POS_SUMMARY_KEY'],o[b'RECEPTION_STAFFING_KEY']]
+            assert o[b'RECEPTION_ACCOUNTING_BOOKING_MIRROR_PROPERTY_ID']==b'253718'
+            assert o[b'RECEPTION_ACCOUNTING_BOOKING_MIRROR_LIST_URL']==b'http://127.0.0.1:8000/api/integrations/reception/booking-mirror-list'
+            assert re.fullmatch(b'[1-9][0-9]{0,9}',o[b'RECEPTION_ACCOUNTING_BOOKING_MIRROR_OWNER_USER_ID'])
+            print('EXISTING_FIVE_SOURCES_AND_FOLIO_DETAILS_ACTIVE=true')
+            PYENV
+            }
+            verify_live_endpoints() {
+              for endpoint in operations-summary operations-breakfast-plans; do
+                test "$(http_status "http://127.0.0.1:8100/api/kitchen/$endpoint")" = 401
+                test "$(http_status "https://pos.hiddenoasis.app/api/kitchen/$endpoint")" = 404
+              done
+              if ! /usr/bin/python3 - <<'POS_HELD'
+            import json
+            import subprocess
+            from pathlib import Path
+            from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+            class NoRedirect(HTTPRedirectHandler):
+                def redirect_request(self, *args, **kwargs):
+                    return None
+
+            try:
+                pid = int(subprocess.check_output(["systemctl", "show", "pos-backend.service", "--property=MainPID", "--value"]))
+                assert pid > 0
+                runtime = dict(entry.split(b"=", 1) for entry in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in entry)
+                request = Request("http://127.0.0.1:8100/api/kitchen/operations-breakfast-plans",
+                                  headers={"X-POS-Reception-Key": runtime[b"POS_RECEPTION_SUMMARY_KEY"].decode("ascii")})
+                with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=8) as response:
+                    data = json.loads(response.read(8192))
+                    assert response.status == 200 and "no-store" in response.headers.get("Cache-Control", "")
+                assert len(data["days"]) == 2 and all(row["state"] == "disabled" for row in data["days"])
+            except Exception:
+                raise SystemExit(1) from None
+            POS_HELD
+              then echo 'POS_BREAKFAST_AUTHORIZED_DISABLED_GUARD_FAILED'; return 1; fi
+              echo 'POS_BREAKFAST_DENIAL_AND_DISABLED_STATE_VERIFIED=true'
+            }
+            runtime_guard() {
+              test "$(git -C "$app" rev-parse HEAD)" = "$1"
+              test "$(readlink -f /opt/accounting-current)" = /opt/accounting-releases/3105e7affa13779bd02200b24e73ee11228d67a6
+              test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa
+              test "$(readlink -f /opt/operations-command-center/current)" = /opt/operations-command-center/releases/8c2dc1f8408a5cfa4f64724c47a8caec210125d0
+              test "$(readlink -f /opt/hiddenoasis/staff-payroll/current)" = /opt/hiddenoasis/staff-payroll/releases/09d5fed466f27f7b30b4eabb967d906e5f23b7a5
+              test "$(sql hiddenoasis_erp_live 'SELECT version_num FROM alembic_version')" = 0020_breakfast_preselection
+              test "$(sql hiddenoasis_pos_live 'SELECT version_num FROM alembic_version')" = 0017_breakfast_drink_task
+              test "$(sql hiddenoasis_inventory_live 'SELECT version_num FROM alembic_version')" = 0042_request_departments
+              for unit in accounting-backend accounting-frontend accounting-operations-outbox pos-backend pos-frontend pos-sync-worker hiddenoasis-inventory-backend operations-backend staff-payroll-api staff-payroll-web; do
+                systemctl is-active --quiet "$unit"
+              done
+              for url in http://127.0.0.1:8000/healthz http://127.0.0.1:8100/healthz http://127.0.0.1:8100/readyz http://127.0.0.1:8100/readyz/integrations http://127.0.0.1:8300/api/v1/ready http://127.0.0.1:8200/api/readyz https://staff.hiddenoasis.app/login; do
+                test "$(http_status "$url")" = 200
+              done
+              flag_guard
+              echo 'PREEXISTING_RUNTIME_SCHEMA_ACTIVE_AND_HELD_FLAGS_HEALTH_VERIFIED=true'
+            }
+            snapshot() {
+              # Compare inside private shell; never emit the data or hashes.
+              sql hiddenoasis_pos_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM (SELECT id,username,role,is_active,must_change_password FROM users) t"
+              sql hiddenoasis_pos_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM pos_user_staff_links t"
+              sql hiddenoasis_pos_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM (SELECT id,source_staff_id,employee_code,display_name,department,position,staff_role,is_active FROM staff_identities) t"
+              sql hiddenoasis_pos_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM user_roles t"
+              sql hiddenoasis_pos_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM (SELECT id,code,name,description,is_active FROM roles) t"
+              sql hiddenoasis_pos_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM role_permissions t"
+              sql hiddenoasis_pos_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM user_permission_overrides t"
+              sql hiddenoasis_pos_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY key)::text,'[]')) FROM (SELECT key,value_json FROM system_settings WHERE key LIKE 'operational_role_access.%') t"
+              sql hiddenoasis_inventory_live "SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM operations_stock_request_grants t"
+              sha256sum /etc/hiddenoasis/accounting-breakfast.env /etc/hiddenoasis/pos-breakfast.env /etc/hiddenoasis/operations.env /etc/hiddenoasis/inventory-backend.env /etc/hiddenoasis/inventory-frontend.env /etc/hiddenoasis/accounting-backend.env /etc/hiddenoasis/accounting-frontend.env /etc/hiddenoasis/pos-backend.env /etc/hiddenoasis/pos-frontend.env /etc/hiddenoasis/staff-payroll.env
+            }
+            consumption_guard() {
+              test "$(sql hiddenoasis_inventory_live "SELECT NOT EXISTS(SELECT 1 FROM pos_product_mappings WHERE is_active IS TRUE) AND NOT EXISTS(SELECT 1 FROM recipes WHERE status='approved') AND NOT EXISTS(SELECT 1 FROM stock_documents WHERE document_type IN ('pos_sale_consumption','pos_sale_reversal')) AND NOT EXISTS(SELECT 1 FROM pos_sale_events)")" = t
+            }
+            runtime_guard "$old"
+            verify_live_endpoints
+            consumption_guard
+            test -z "$(git -C "$app" status --porcelain)"
+            git -C "$app" fetch --no-tags origin main
+            test "$(git -C "$app" rev-parse origin/main)" = "$new"
+            test "$(git -C "$app" rev-parse "$old^{tree}")" = ca52e09a19dc18d8710bb50dc36c9464e635419f
+            test "$(git -C "$app" rev-parse "$new^{tree}")" = 68ab2fb83a233c9d28a19049b1656d97a89b93d8
+            git -C "$app" merge-base --is-ancestor "$old" "$new"
+            git -C "$app" diff --exit-code "$old" "$new" -- backend scripts deploy
+            test "$(git -C "$app" diff --name-only "$old" "$new")" = "$(printf '%s\n' docs/training/source-contract.json frontend/app/pos-order-workspace.css frontend/app/pos/page.js frontend/e2e/tablet-order-workspace.spec.mjs)"
+            for path in "$app" /var/lib/hiddenoasis-pos /var/backups/hiddenoasis/pos /tmp; do
+              value="$(df -B1 --output=avail "$path" | tail -n1 | tr -d ' ')"
+              [[ "$value" =~ ^[0-9]+$ ]] && test "$value" -ge 4294967296
+              echo "POS_CAPACITY_PRECHECK_BYTES=$value"
+            done
+            before="$(snapshot)"
+            test -n "$before"
+            work="$(mktemp -d /tmp/pos-reception-exact.XXXXXXXX)"
+            trap 'rm -rf "$work"' EXIT
+            for file in scripts/deploy-release.sh scripts/production-certify.sh scripts/deploy-target-gate.py; do
+              git -C "$app" show "$new:$file" > "$work/$(basename "$file")"
+              test "$(git -C "$app" hash-object "$work/$(basename "$file")")" = "$(git -C "$app" rev-parse "$new:$file")"
+            done
+            chmod 0700 "$work"/*
+            evidence="/var/lib/hiddenoasis-pos/deploy-evidence/$new.txt"
+            test ! -e "$evidence" && test ! -L "$evidence"
+            # Enforce the exact role/flag/source checks within the native
+            # post-certification step, before native rollback is disarmed.
+            printf '%s\n' "$before" > "$work/before-private"
+            touch "$work/prebackup"
+            backup_guard() {
+              local file found=false
+              while IFS= read -r -d '' file; do
+                test -f "$file" && test ! -L "$file" && test -s "$file"
+                test "$(stat -c '%U:%a' "$file")" = postgres:600
+                sudo -u postgres pg_restore --list "$file" >/dev/null
+                found=true
+              done < <(find /var/backups/hiddenoasis/pos -maxdepth 1 -type f -name 'pos-*.dump' -newer "$backup_marker" -print0)
+              test "$found" = true
+              echo POS_FRESH_CANONICAL_BACKUP_ARCHIVE_VALIDATED=true
+            }
+            {
+              printf '#!/usr/bin/env bash\nset -Eeuo pipefail\nset +x\numask 077\n'
+              printf 'app=%q\nold=%q\nnew=%q\nbefore_file=%q\nbackup_marker=%q\n' "$app" "$old" "$new" "$work/before-private" "$work/prebackup"
+              declare -f sql http_status flag_guard runtime_guard verify_live_endpoints snapshot consumption_guard backup_guard
+              cat <<'POSTGUARD'
+            runtime_guard "$new"
+            test "$(git -C "$app" rev-parse HEAD^{tree})" = 68ab2fb83a233c9d28a19049b1656d97a89b93d8
+            test "$(snapshot)" = "$(cat "$before_file")"
+            consumption_guard
+            verify_live_endpoints
+            backup_guard
+            echo POS_EXACT_NAMED_ROLE_AND_ACTIVE_HELD_FLAG_PARITY_VERIFIED=true
+            POSTGUARD
+            } > "$work/post-parity.sh"
+            cat > "$work/certify-with-parity.sh" <<'CERTIFY_WRAPPER'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            set +x
+            bash "$POS_NATIVE_CERTIFICATION_SCRIPT"
+            if [[ "${CERTIFICATION_PHASE:-}" == postdeploy ]]; then
+              bash "$POS_POST_PARITY_SCRIPT"
+            fi
+            CERTIFY_WRAPPER
+            chmod 0700 "$work/post-parity.sh" "$work/certify-with-parity.sh"
+            bash -n "$work/post-parity.sh"
+            bash -n "$work/certify-with-parity.sh"
+            export POS_NATIVE_CERTIFICATION_SCRIPT="$work/production-certify.sh" POS_POST_PARITY_SCRIPT="$work/post-parity.sh"
+            if ! EXPECTED_COMMIT="$new" TARGET_ENVIRONMENT=production PUBLIC_BASE=https://pos.hiddenoasis.app ALLOW_ACCOUNTING_UNAVAILABLE=false CONFIRM_DEPLOY=YES CERTIFICATION_SCRIPT="$work/certify-with-parity.sh" DEPLOY_TARGET_GATE_SCRIPT="$work/deploy-target-gate.py" bash "$work/deploy-release.sh"; then
+              # Canonical native same-schema rollback handles failures before its
+              # success evidence is written. Never retry a failed deployment automatically.
+              runtime_guard "$old"
+              test "$(snapshot)" = "$before"
+              consumption_guard
+              verify_live_endpoints
+              echo 'POS_TERMINAL_NATIVE_ROLLBACK_VERIFIED=true'
+              exit 1
+            fi
+            test -f "$evidence" && test ! -L "$evidence"
+            for line in result=passed target_environment=production deployed_commit=$new previous_commit=$old backup=completed-before-deploy accounting_unavailable_accepted=false; do
+              grep -Fx "$line" "$evidence" >/dev/null
+            done
+            verify_live_endpoints
+            for url in https://pos.hiddenoasis.app/login https://accounting.hiddenoasis.app/healthz https://inventory.hiddenoasis.app/api/v1/ready https://operations.hiddenoasis.app/api/readyz https://staff.hiddenoasis.app/login; do
+              curl -fLsS --max-time 25 "$url" -o /dev/null
+            done
+            echo "POS_CAPACITY_AFTER_BYTES=$(df -B1 --output=avail "$app" | tail -n1 | tr -d ' ')"
+            echo POS_TERMINAL_UI_CODE_ONLY_RELEASE_PASS="$new"
+            RELEASE
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then bash "$helper"; else sudo -n bash "$helper"; fi
