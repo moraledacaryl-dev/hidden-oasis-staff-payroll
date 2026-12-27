@@ -1,0 +1,146 @@
+name: Protected read-only Accounting booking link stage guard diagnostic
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/read-only-accounting-booking-link-stage-guard-20261227.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - name: Inspect exact pre-stage failure boundaries; no changes
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 8m
+          script: |
+            set -euo pipefail
+            set +x
+            umask 077
+            helper="$(mktemp /tmp/accounting-stage-guard.XXXXXXXX.py)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'CHECK'
+            from pathlib import Path
+            import json,subprocess,os
+
+            def cmd(*args):
+                p=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=25,text=True)
+                if p.returncode:
+                    raise RuntimeError('command_failed')
+                return p.stdout.strip()
+            def check(name,fn):
+                try:
+                    result=fn()
+                    print(name+'='+json.dumps(result,sort_keys=True),flush=True)
+                    return result
+                except Exception:
+                    print(name+'={"status":"unavailable"}',flush=True)
+                    return None
+            old='72166dccd3c5f24d29e379d45ad1c27beae816e3'
+            new='3105e7affa13779bd02200b24e73ee11228d67a6'
+            app=Path('/opt/accounting-program-online')
+            releases=Path('/opt/accounting-releases')
+            backup=Path('/var/backups/hiddenoasis/accounting')
+            olddir=releases/old
+            newdir=releases/new
+
+            def pins():
+                return {
+                    'accounting_old':Path('/opt/accounting-current').resolve()==olddir,
+                    'pos_new':cmd('git','-C','/opt/pos-cloud-online','rev-parse','HEAD')=='d68cc26b9648131562afd5a746b198164e8f4d5f',
+                    'inventory_unchanged':cmd('git','-C','/opt/inventory-procurement-online','rev-parse','HEAD')=='2981f7f73160302638201df3f7574c234989f5aa',
+                    'operations_old':Path('/opt/operations-command-center/current').resolve()==Path('/opt/operations-command-center/releases/470a0faaefdea5150203b8da8a4023e29108b915'),
+                    'staff_old':Path('/opt/hiddenoasis/staff-payroll/current').resolve()==Path('/opt/hiddenoasis/staff-payroll/releases/1d62c678c475f104889f809b526a31a4e098ceaa')
+                }
+            p=check('EXACT_PRE_STAGE_RELEASE_PINS',pins)
+            if not p or not all(p.values()):
+                raise SystemExit('EXPECTED_RUNTIME_PINS_NOT_PROVEN: stopped before record-related checks')
+
+            def folders():
+                return {'legacy_git_dir':(app/'.git').is_dir(),
+                        'old_release_dir':olddir.is_dir() and not olddir.is_symlink(),
+                        'old_manifest_file':(olddir/'.release-manifest').is_file(),
+                        'new_release_exists_or_symlink':newdir.exists() or newdir.is_symlink(),
+                        'new_release_real_directory':newdir.is_dir() and not newdir.is_symlink(),
+                        'backup_dir':backup.is_dir(),'release_root_dir':releases.is_dir()}
+            check('RELEASE_AND_BACKUP_FOLDERS',folders)
+            def upstream():
+                return {'origin_main_exact':cmd('git','-C',str(app),'rev-parse','origin/main')==new,
+                        'old_tree_exact':len(cmd('git','-C',str(app),'rev-parse',old+'^{tree}'))==40,
+                        'new_tree_exact':cmd('git','-C',str(app),'rev-parse',new+'^{tree}')==cmd('git','-C',str(app),'rev-parse','7147d7ee23712a9c0e6241aa060fbf753f054acb^{tree}')}
+            check('LOCAL_GIT_METADATA_NO_FETCH',upstream)
+            def legacy_upload_guard():
+                src=app/'backend'/'uploads'
+                dst=Path('/var/lib/hiddenoasis/accounting/uploads')
+                files=[p for p in src.iterdir() if p.is_file() and not p.is_symlink()] if src.is_dir() else []
+                missing=sum(not (dst/p.name).exists() for p in files)
+                return {'destination_dir':dst.is_dir(),'legacy_directory':src.is_dir(),'legacy_file_count':len(files),'missing_counterpart_count':missing,'guard_pass':dst.is_dir() and missing==0}
+            check('LEGACY_UPLOAD_GUARD',legacy_upload_guard)
+
+            def sql(db,query):
+                return cmd('sudo','-u','postgres','psql','-X','-q','-v','ON_ERROR_STOP=1','-d',db,'-Atqc',"BEGIN READ ONLY; SET LOCAL statement_timeout='15s'; "+query+"; COMMIT;")
+            checks=[
+                ('accounting_users','hiddenoasis_erp_live',"SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM (SELECT id,username,role,is_active,must_change_password FROM users) t"),
+                *[(t,'hiddenoasis_erp_live',"SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM "+t+" t") for t in ('roles','permissions','user_roles','role_permissions','user_permission_overrides')],
+                ('inventory_operations_stock_request_grants','hiddenoasis_inventory_live',"SELECT md5(COALESCE(json_agg(row_to_json(t) ORDER BY id)::text,'[]')) FROM operations_stock_request_grants t")]
+            for name,db,q in checks:
+                check('SNAPSHOT_QUERY_'+name,lambda db=db,q=q: {'digest_computed':len(sql(db,q))==32})
+            for file in ('accounting-breakfast.env','pos-breakfast.env','operations.env','inventory-backend.env','inventory-frontend.env','accounting-backend.env','accounting-frontend.env','pos-backend.env','pos-frontend.env','staff-payroll.env'):
+                check('SNAPSHOT_ENV_'+file,lambda file=file: {'hash_computed':len(cmd('sha256sum','/etc/hiddenoasis/'+file).split()[0])==64})
+            def expected_service_role():
+                pid=int(cmd('systemctl','show','accounting-backend.service','--property=MainPID','--value'))
+                env=dict(x.split(b'=',1) for x in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in x)
+                username=env.get(b'INTEGRATION_USERNAME',b'pos_integration').decode()
+                rows=json.loads(sql("hiddenoasis_erp_live","""SELECT COALESCE(json_agg(row_to_json(t) ORDER BY user_id,role_id)::text,'[]')
+                    FROM (SELECT ur.user_id,ur.role_id,u.username,u.is_active,u.role AS legacy_role,r.code AS role_code
+                          FROM user_roles ur JOIN users u ON u.id=ur.user_id JOIN roles r ON r.id=ur.role_id) t"""))
+                service=[row for row in rows if row['username']==username]
+                return {'service_role_exact':len(service)==1 and service[0]['is_active'] and service[0]['legacy_role']=='pos_integration' and service[0]['role_code']=='pos_integration',
+                        'unique_links':len({(row['user_id'],row['role_id']) for row in rows})==len(rows),
+                        'integration_enabled':env.get(b'INTEGRATION_ENABLED',b'true').lower() in (b'1',b'true',b'yes',b'on')}
+            check('EXPECTED_AUTHORIZED_SERVICE_ROLE',expected_service_role)
+            def capacity(path):
+                n=int(cmd('df','-B1','--output=avail',str(path)).splitlines()[-1].strip())
+                return {'available_bytes':n,'required_bytes':4294967296,'guard_pass':n>=4294967296}
+            check('BACKUP_FILESYSTEM_CAPACITY',lambda:capacity(backup))
+            check('RELEASE_FILESYSTEM_CAPACITY',lambda:capacity(releases))
+            def retired_release_candidates():
+                # Inventory only exact immutable commit-named release folders;
+                # no file contents, uploads or backups read and no deletions.
+                import re
+                out=[]
+                for label,root,active in (
+                    ('accounting',Path('/opt/accounting-releases'),Path('/opt/accounting-current')),
+                    ('operations',Path('/opt/operations-command-center/releases'),Path('/opt/operations-command-center/current')),
+                    ('staff',Path('/opt/hiddenoasis/staff-payroll/releases'),Path('/opt/hiddenoasis/staff-payroll/current')),
+                ):
+                    if not root.is_dir() or root.is_symlink():continue
+                    current=active.resolve(strict=True)
+                    dirs=[d for d in root.iterdir() if re.fullmatch(r'[0-9a-f]{40}',d.name) and d.is_dir() and not d.is_symlink()]
+                    dirs.sort(key=lambda d:d.stat().st_mtime,reverse=True)
+                    values=[]
+                    for i,d in enumerate(dirs[:16]):
+                        try:
+                            size=int(cmd('du','-x','-s','-B1',str(d)).split()[0])
+                            values.append({'sha':d.name,'allocated_bytes':size,'active':d==current,'recent_six':i<6})
+                        except Exception:
+                            values.append({'sha':d.name,'size_unavailable':True,'active':d==current,'recent_two':i<2})
+                    out.append({'app':label,'total_release_dirs':len(dirs),'inspected':values})
+                return out
+            check('RELEASE_STORAGE_CANDIDATES_READ_ONLY',retired_release_candidates)
+            check('POSTGRES_LISTENER_READY',lambda:{'ready':bool(cmd('pg_isready','-h','127.0.0.1','-p','5432'))})
+            check('POSTGRES_PRIMARY',lambda:{'primary':cmd('sudo','-u','postgres','psql','-X','-d','postgres','-Atqc','SELECT pg_is_in_recovery()')=='f'})
+            print('ACCOUNTING_STAGE_GUARDS_READ_ONLY_DIAGNOSTIC_COMPLETE=true',flush=True)
+            CHECK
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then /usr/bin/python3 "$helper"; else sudo -n /usr/bin/python3 "$helper"; fi
