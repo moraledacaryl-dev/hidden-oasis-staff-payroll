@@ -1,0 +1,108 @@
+name: Protected read-only named POS role coverage
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/read-only-pos-named-role-coverage-20261227.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  verify-live-readiness:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 12
+    steps:
+      - name: Check owner-specified operational logins and canonical Staff identity
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 10m
+          script: |
+            set -euo pipefail
+            set +x
+            umask 077
+            helper="$(mktemp /tmp/reception-pos-role-coverage.XXXXXXXX.py)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'CHECK_READINESS'
+            import json,re,sqlite3,subprocess
+            from pathlib import Path
+            def cmd(*args,stdin=None):
+             p=subprocess.run(args,input=stdin,text=True,capture_output=True,timeout=40)
+             if p.returncode: raise RuntimeError("COMMAND_FAILED")
+             return p.stdout.strip()
+            def pg(query):
+             return json.loads(cmd("sudo","-u","postgres","psql","-X","-q","-v","ON_ERROR_STOP=1","-d","hiddenoasis_pos_live","-At",stdin="BEGIN READ ONLY; SET LOCAL statement_timeout='20s'; "+query+"; ROLLBACK;"))
+            def main():
+             if Path("/opt/hiddenoasis/staff-payroll/current").resolve().name!="1d62c678c475f104889f809b526a31a4e098ceaa" or cmd("git","-C","/opt/pos-cloud-online","rev-parse","HEAD")!="d68cc26b9648131562afd5a746b198164e8f4d5f": raise RuntimeError("CURRENT_RELEASE_CHANGED")
+             pid=int(cmd("systemctl","show","staff-payroll-api.service","--property=MainPID","--value"))
+             if pid<=0: raise RuntimeError("STAFF_INACTIVE")
+             env=dict(part.split(b"=",1) for part in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in part)
+             path=Path(env[b"STAFF_PAYROLL_DB_PATH"].decode()).resolve(strict=True)
+             if not path.is_file(): raise RuntimeError("CANONICAL_DB_SCOPE")
+             targets={"Daryl":("daryl labadan","kitchen"),"Kate":("kate irish gumahin","kitchen_barista"),"Nico":("monico jamora","kitchen_barista"),"Roxanne":("roxanne jaylo","barista"),"Mary Grace":("mary grace vito",None)}
+             normalize=lambda name:" ".join((name or "").casefold().split())
+             with sqlite3.connect(path.as_uri()+"?mode=ro",uri=True) as con:
+              con.row_factory=sqlite3.Row
+              con.execute("PRAGMA query_only=ON")
+              rows=[dict(r) for r in con.execute("SELECT id,employee_code,full_name,status FROM employees")]
+             selected={label:[r for r in rows if normalize(r["full_name"])==name] for label,(name,_) in targets.items()}
+             ids=[r["id"] for group in selected.values() for r in group]
+             if any(type(v) is not int or v<=0 for v in ids): raise RuntimeError("CANONICAL_ID_INVALID")
+             ids_sql=",".join(map(str,ids)) if ids else "NULL"
+             records=pg(f"""SELECT COALESCE(json_agg(row_to_json(t)),'[]'::json) FROM (
+             SELECT s.source_staff_id,s.employee_code,s.display_name,s.is_active identity_active,u.id user_id,u.full_name,u.role,u.is_active user_active,u.must_change_password,
+             COALESCE((SELECT json_agg(p.key) FROM user_permission_overrides a JOIN permissions p ON p.id=a.permission_id WHERE a.user_id=u.id AND a.is_allowed=false),'[]'::json) denied
+             FROM staff_identities s LEFT JOIN pos_user_staff_links l ON l.staff_identity_id=s.id LEFT JOIN users u ON u.id=l.user_id
+             WHERE s.source_staff_id IN ({ids_sql})) t""")
+             settings=pg("SELECT COALESCE(json_object_agg(key,value_json::json),'{}'::json) FROM system_settings WHERE key IN ('operational_role_access.kitchen','operational_role_access.barista')")
+             defaults={"kitchen":{"tickets":True,"terminal":False,"recipes":True},"barista":{"tickets":True,"terminal":True,"recipes":True}}
+             def role_access(role):
+              default=defaults[role]
+              data=settings.get("operational_role_access."+role)
+              if data is None:return default
+              if type(data) is not dict or set(data)!=set(default) or any(type(v) is not bool for v in data.values()):
+               return {"tickets":True,"terminal":False,"recipes":True}
+              return data
+             output={}
+             for label,(name,role) in targets.items():
+              canonical=selected[label]
+              if len(canonical)!=1:
+               output[label]={"canonical_unique":False,"active_linked_login":False,"expected_role":role}
+               continue
+              c=canonical[0]
+              active=c["status"] in {"Active","Probationary","Regular"}
+              matches=[r for r in records if r["source_staff_id"]==c["id"] and r["employee_code"]==c["employee_code"] and normalize(r["display_name"])==name]
+              linked=[r for r in matches if r["user_id"] is not None and normalize(r["full_name"])==name and r["user_active"]]
+              if role is None:
+               output[label]={"canonical_unique":True,"canonical_active":active,"active_linked_login":bool(linked),"excluded_from_new_enrollment":True}
+               continue
+              exact=linked[0] if len(linked)==1 else None
+              role_match=bool(exact and exact["role"]==role)
+              access={k:False for k in ("tickets","terminal","recipes")}
+              if role_match:
+               lanes=("kitchen","barista") if role=="kitchen_barista" else (role,)
+               access={k:any(role_access(lane)[k] for lane in lanes) for k in access}
+               denies=set(exact["denied"])
+               access["tickets"] &= "kitchen.view" not in denies
+               access["recipes"] &= "recipes.view" not in denies
+               access["terminal"] &= not bool(denies & {"pos.use","orders.manage","registers.view","sessions.manage","cash.manage"})
+              output[label]={"canonical_unique":True,"canonical_active":active,"identity_exact_active":len(matches)==1 and matches[0]["identity_active"],"active_linked_login":len(linked)==1,"expected_role":role,"role_matches":role_match,"password_change_pending":bool(exact and exact["must_change_password"]),"tickets":access["tickets"],"terminal":access["terminal"],"recipes":access["recipes"]}
+             print("NAMED_POS_ROLE_COVERAGE="+json.dumps(output,sort_keys=True))
+             print("READ_ONLY_NAMED_POS_ROLE_CHECK_COMPLETE")
+            if __name__=="__main__":
+             try: main()
+             except Exception:
+              print("READ_ONLY_NAMED_POS_ROLE_CHECK_BLOCKED",flush=True);raise SystemExit(2)
+            CHECK_READINESS
+            chmod 0600 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              flock -n /run/hiddenoasis-connected-workflows.release.lock /usr/bin/python3 "$helper"
+            else
+              sudo -n flock -n /run/hiddenoasis-connected-workflows.release.lock /usr/bin/python3 "$helper"
+            fi
