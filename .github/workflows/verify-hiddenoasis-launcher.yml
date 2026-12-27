@@ -1,0 +1,65 @@
+name: Verify static Hidden Oasis launcher
+on:
+  pull_request:
+    paths:
+      - '.github/release-assets/hiddenoasis-launcher/**'
+      - '.github/launcher-tests/**'
+      - '.github/workflows/verify-hiddenoasis-launcher.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/release-assets/hiddenoasis-launcher/**'
+      - '.github/launcher-tests/**'
+      - '.github/workflows/verify-hiddenoasis-launcher.yml'
+permissions:
+  contents: read
+jobs:
+  static-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated pinned browser and accessibility test dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/launcher-validation"
+          npm install --prefix "$RUNNER_TEMP/launcher-validation" --no-package-lock --no-save playwright@1.55.0 @axe-core/playwright@4.10.2
+          "$RUNNER_TEMP/launcher-validation/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Validate exact five direct destinations, no hidden calls or credentials, six screen sizes and keyboard/a11y
+        env:
+          NODE_PATH: ${{ runner.temp }}/launcher-validation/node_modules
+          LAUNCHER_ARTIFACT_DIR: ${{ github.workspace }}/launcher-test-results
+        run: node --test .github/launcher-tests/launcher.contract.cjs
+      - name: Capture current public launcher hash only (read-only; no authentication)
+        run: |
+          set -euo pipefail
+          curl --noproxy '*' -fsS --max-time 20 https://hiddenoasis.app/ -o "$RUNNER_TEMP/public-launcher.html"
+          python - "$RUNNER_TEMP/public-launcher.html" <<'PY'
+          import sys,hashlib,urllib.parse
+          from pathlib import Path
+          from html.parser import HTMLParser
+          known={"operations.hiddenoasis.app","pos.hiddenoasis.app","inventory.hiddenoasis.app","accounting.hiddenoasis.app","staff.hiddenoasis.app"}
+          class Links(HTMLParser):
+              def __init__(self):
+                  super().__init__();self.links=set()
+              def handle_starttag(self,tag,attrs):
+                  if tag=="a":
+                      u=urllib.parse.urlsplit(dict(attrs).get("href",""))
+                      if u.scheme=="https" and u.hostname in known and not u.query and not u.fragment and not u.username and not u.password:
+                          self.links.add(u.hostname)
+          raw=Path(sys.argv[1]).read_bytes()
+          assert len(raw)<=131072
+          p=Links();p.feed(raw.decode())
+          assert p.links in (known,known-{"inventory.hiddenoasis.app"})
+          print("CURRENT_PUBLIC_LAUNCHER_SHA256="+hashlib.sha256(raw).hexdigest())
+          print("CURRENT_PUBLIC_APP_LINK_COUNT="+str(len(p.links)))
+          PY
+      - name: Save launcher review screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-visual-review
+          path: launcher-test-results/
+          if-no-files-found: warn
