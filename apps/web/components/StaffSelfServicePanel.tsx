@@ -1,5 +1,6 @@
 "use client";
 import { MobileSection } from "@/components/MobileSection";
+import { StaffHoursRequests } from "@/components/StaffHoursRequests";
 
 import { clientRequest } from "@/lib/client-request";
 
@@ -133,6 +134,7 @@ export function StaffSelfServicePanel() {
         />
       </section>
 
+      <StaffHoursRequests />
       <MobileSection title="Leave balances & request" description="Check your balance or request time off"><section className="staff-two-col" id="my-leave">
         <article className="staff-section">
           <header><div><h2>Leave balances</h2><p>Your current entitlement and pending usage.</p></div><StatusBadge label={`${pendingLeave} pending`} tone={pendingLeave ? "warning" : "ok"} /></header>

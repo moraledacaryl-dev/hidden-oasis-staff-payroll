@@ -73,7 +73,7 @@ export default async function MyPortalPage() {
         <nav className="staff-quick-grid" aria-label="Staff portal sections">
           <a className="staff-quick-link" href="#my-schedule"><CalendarDays size={22} strokeWidth={1.7} aria-hidden="true" /><strong>My schedule</strong><span>Published shifts and change requests</span></a>
           <a className="staff-quick-link" href="#my-leave"><Sun size={22} strokeWidth={1.7} aria-hidden="true" /><strong>Leave</strong><span>Balances, requests, and history</span></a>
-          <a className="staff-quick-link" href="#my-attendance"><Clock3 size={22} strokeWidth={1.7} aria-hidden="true" /><strong>Approved hours</strong><span>Regular and overtime hours</span></a>
+          <a className="staff-quick-link" href="#my-hours-requests"><Clock3 size={22} strokeWidth={1.7} aria-hidden="true" /><strong>Overtime requests</strong><span>Request or correct hours</span></a>
           <a className="staff-quick-link" href="#my-payslips"><ReceiptText size={22} strokeWidth={1.7} aria-hidden="true" /><strong>Payslips</strong><span>Approved and paid payroll</span></a>
         </nav>
 

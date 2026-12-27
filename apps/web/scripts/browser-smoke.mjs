@@ -41,6 +41,7 @@ const viewports = [
   { name: "mobile", width: 390, height: 844, mobile: true, scale: 2 },
   { name: "tablet", width: 820, height: 1180, mobile: true, scale: 2 },
   { name: "desktop", width: 1440, height: 900, mobile: false, scale: 1 },
+  { name: "desktop-125pct", width: 1536, height: 864, mobile: false, scale: 1 },
 ];
 const visibleFailurePatterns = [
   /could not be loaded/i,
@@ -230,6 +231,16 @@ async function inspectPage(session, role, route, viewport) {
         result.text?.includes("Show all advances")
       )
     : true;
+  let hoursPrivacyCheck = true;
+  if (role === "staff" && route === "/me") {
+    const checks = await session.send("Runtime.evaluate", {returnByValue:true,awaitPromise:true,expression: `(async()=>{
+      const own=await fetch("/api/staff-hours-requests"), review=await fetch("/api/staff-hours-requests?scope=review");
+      const portal=await fetch("/api/schedule/shifts"); const payload=await portal.json(); const requests=await own.json();
+      return own.ok && review.status===403 && portal.ok && Array.isArray(payload.attendance) && payload.attendance.length===0 &&
+        JSON.stringify(requests).includes("Synthetic overtime requested") && !JSON.stringify(requests).includes("actual_in");
+    })()`});
+    hoursPrivacyCheck = checks.result?.value === true;
+  }
   let scheduleDropPrompt = null;
   if (role === "owner" && route === "/schedule") {
     const dragStartEvaluation = await session.send("Runtime.evaluate", {
@@ -492,7 +503,7 @@ async function inspectPage(session, role, route, viewport) {
       (result.criticalClippingProblems || []).length === 0 &&
       (result.scheduleClippingProblems || []).length === 0 &&
       !matchedFailureText &&
-      accountingQueueCheck &&
+      accountingQueueCheck && hoursPrivacyCheck &&
       (!benefitsDetails || (benefitsDetails.open && benefitsDetails.fitsWidth && benefitsDetails.hasContributions && benefitsDetails.canRecord === (role !== "supervisor"))) &&
       (!scheduleDropPrompt || (
         scheduleDropPrompt.dispatched &&
@@ -557,7 +568,9 @@ try {
   for (const viewport of viewports) {
     for (const [role, routes] of Object.entries(pages)) {
       for (const route of routes) {
+        if (viewport.name === "desktop-125pct" && !["/","/schedule","/schedule/requests","/payroll","/me"].includes(route)) continue;
         const session = await newPage();
+
         try { results.push(await inspectPage(session, role, route, viewport)); }
         finally { await session.close(); }
       }
