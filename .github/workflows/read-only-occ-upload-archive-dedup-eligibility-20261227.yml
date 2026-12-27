@@ -1,0 +1,164 @@
+name: Protected read-only bounded OCC scheduled upload archive equivalence review
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/read-only-occ-upload-archive-dedup-eligibility-20261227.yml']
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - name: Verify exact manifest/checksum equivalence for bounded scheduled archive candidates
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 25m
+          script: |
+            set -euo pipefail
+            set +x
+            sudo -n bash -s <<'DIAG'
+            set -euo pipefail
+            set +x
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            set -a
+            source /etc/hiddenoasis/staff-payroll.env
+            set +a
+            repo=/root/repos/hidden-oasis-staff-payroll
+            runtime=/opt/hiddenoasis/staff-payroll
+            test "$(readlink -f "$runtime/current")" = "$runtime/releases/1d62c678c475f104889f809b526a31a4e098ceaa"
+            test "$(cat /var/lib/hiddenoasis/staff-payroll/deployed-sha)" = 1d62c678c475f104889f809b526a31a4e098ceaa
+            test "$(readlink -f /opt/operations-command-center/current)" = /opt/operations-command-center/releases/8c2dc1f8408a5cfa4f64724c47a8caec210125d0
+            test "$(readlink -f /opt/accounting-current)" = /opt/accounting-releases/3105e7affa13779bd02200b24e73ee11228d67a6
+            test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = d68cc26b9648131562afd5a746b198164e8f4d5f
+            test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa
+            for unit in staff-payroll-api staff-payroll-web hiddenoasis-staff-integration-worker operations-backend operations-frontend accounting-backend accounting-frontend pos-backend pos-frontend hiddenoasis-inventory-backend; do systemctl is-active --quiet "$unit"; done
+            for url in http://127.0.0.1:8001/health http://127.0.0.1:3001/login https://staff.hiddenoasis.app/login https://operations.hiddenoasis.app/api/readyz https://accounting.hiddenoasis.app/healthz https://pos.hiddenoasis.app/login https://inventory.hiddenoasis.app/api/v1/ready; do curl -fLsS --max-time 20 -o /dev/null "$url"; done
+            echo FIVE_OLD_RUNTIME_PINS_AND_HEALTH_CONFIRMED=true
+            python3 - <<'PYELIG'
+            from pathlib import Path
+            import os,stat,re,collections,json,hashlib,subprocess,sys,importlib.util
+            sys.dont_write_bytecode=True
+            root=Path('/root/backups/operations-command-center/scheduled')
+            source=Path('/root/repos/operations-command-center')
+            active=Path('/opt/operations-command-center/current').resolve(strict=True)
+            expected='8c2dc1f8408a5cfa4f64724c47a8caec210125d0'
+            assert active.name==expected
+            module=active/'scripts/certify_release_backup_readonly.py'
+            assert module.read_bytes()==subprocess.check_output(['git','-C',str(source),'show',expected+':scripts/certify_release_backup_readonly.py'])
+            spec=importlib.util.spec_from_file_location('canonical_recovery_audit',module)
+            mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+            def need(ok,label):
+                if not ok:raise RuntimeError(label)
+            def private(p,mode=0o600):
+                st=p.lstat()
+                return stat.S_ISREG(st.st_mode) and not p.is_symlink() and st.st_uid==0 and stat.S_IMODE(st.st_mode)==mode and st.st_dev==root.stat().st_dev
+            def within(s,p):return s==str(p) or s.startswith(str(p)+'/')
+            def file_digest(p):
+                with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+            need(root.resolve()==root and root.is_dir() and root.stat().st_uid==0 and not root.stat().st_mode&0o077,'INVALID_PRIVATE_ROOT')
+            latest=(root/'latest').resolve(strict=True)
+            need((root/'latest').is_symlink() and latest.parent==root,'INVALID_LATEST')
+            # Exact current source creates timestamped immutable snapshots; never update archive in place.
+            generator=active/'scripts/scheduled_backup.py'
+            archive_generator=active/'scripts/backup_uploads.sh'
+            for p in (generator,archive_generator):
+                need(p.read_bytes()==subprocess.check_output(['git','-C',str(source),'show',expected+':'+str(p.relative_to(active))]),'GENERATOR_SOURCE_MISMATCH')
+            print('EXACT_CURRENT_BACKUP_GENERATOR_AND_CANONICAL_READONLY_AUDIT_VERIFIED=true',flush=True)
+            groups=collections.defaultdict(list);held=collections.Counter();zero=collections.Counter()
+            for snap in sorted(root.iterdir(),key=lambda p:p.name):
+                if not re.fullmatch(r'snapshot-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}',snap.name):continue
+                try:
+                    need(snap.is_dir() and not snap.is_symlink() and snap.resolve()==snap and snap.stat().st_uid==0 and not snap.stat().st_mode&0o077,'SNAPSHOT_PRIVATE_DIRECTORY')
+                    cur=snap/'app/current';release=cur.resolve(strict=True);sha=release.name
+                    need(cur.is_symlink() and release==snap/'app/releases'/sha and re.fullmatch(r'[a-f0-9]{40}',sha),'SNAPSHOT_CURRENT_CONFINED')
+                    manifest=release/'release-manifest.json'
+                    need(private(manifest) and manifest.stat().st_size<16384,'MANIFEST_PRIVATE')
+                    m=json.loads(manifest.read_text())
+                    need(m.get('recovery_descriptor_only') is True and m.get('release_sha')==sha,'SCHEDULED_DESCRIPTOR')
+                    db=Path(m['database_backup']);up=Path(m['uploads_backup'])
+                    need(db.parent==snap/'backups' and up.parent==snap/'backups','BACKUP_PATH_CONFINED')
+                    need(db.name.startswith('database-'+sha+'-') and db.suffix=='.dump' and up.name.startswith('uploads-'+sha+'-') and up.name.endswith('.tar.gz'),'BACKUP_NAME_SOURCE_SHA')
+                    if db.exists() and db.stat().st_size==0:zero['scheduled_empty_database_manifest']+=1
+                    need(private(db) and private(up) and db.stat().st_size>0 and up.stat().st_size>0,'PRIVATE_NONEMPTY_DB_UPLOAD')
+                    sc=Path(str(up)+'.sha256')
+                    need(private(sc) and sc.stat().st_size<1024,'PRIVATE_UPLOAD_HASH')
+                    match=re.fullmatch(r'([0-9a-f]{64})\s+(.+)\n?',sc.read_text())
+                    need(match and match[2]==str(up),'UPLOAD_CHECKSUM_PATH')
+                    need(file_digest(up)==match[1],'UPLOAD_CHECKSUM_MISMATCH')
+                    st=up.stat()
+                    need(st.st_nlink==1,'EXISTING_SHARED_INODE_HELD')
+                    groups[(match[1],st.st_size)].append((snap,up,sha,st.st_blocks*512,st.st_ino))
+                except RuntimeError as e:held[str(e)]+=1
+                except Exception:held['UNKNOWN_OR_UNREADABLE_DESCRIPTOR']+=1
+            print('SCHEDULED_UPLOAD_GROUPS',len(groups),'VALID_CHECKSUM_ARCHIVES',sum(map(len,groups.values())),'HELD',dict(held),'ZERO_LENGTH',dict(zero),flush=True)
+            # Require independent original inode copies, keep oldest and newest, and always keep actual latest.
+            # Candidate scope deterministic: sorted oldest first, capped at 2.5 GiB.
+            budget=int(2.5*1024**3);chosen=[];total=0
+            # Existing running backup / offsite service uses same OCC lock; additionally check open paths for targets.
+            def references(p):
+                for proc in Path('/proc').iterdir():
+                    if not proc.name.isdigit():continue
+                    try:
+                        for fd in [proc/'cwd',proc/'exe',proc/'root',*list((proc/'fd').iterdir())]:
+                            try:
+                                if within(os.readlink(fd).removesuffix(' (deleted)'),p):return True
+                            except (FileNotFoundError,ProcessLookupError):pass
+                        try:
+                            for row in (proc/'maps').read_text(errors='replace').splitlines():
+                                fields=row.split(None,5)
+                                if len(fields)==6 and fields[5].startswith('/') and within(fields[5].removesuffix(' (deleted)'),p):return True
+                        except (FileNotFoundError,ProcessLookupError):pass
+                    except (FileNotFoundError,ProcessLookupError):pass
+                    except PermissionError:return True
+                return False
+            def canonical_verify(entry):
+                snap,up,sha,_,_=entry
+                return mod.audit_release_recovery(expected_sha=sha,current=snap/'app/current',backup_dir=snap/'backups')['status']=='pass'
+            for (digest,size),rows in sorted(groups.items(),key=lambda x:sum(r[3] for r in x[1][1:]),reverse=True):
+                if len(rows)<3:continue
+                rows.sort(key=lambda r:r[0].name)
+                keep=[rows[0],rows[-1]]
+                if keep[0][4]==keep[1][4] or not all(canonical_verify(x) for x in keep):continue
+                selected=[];reclaimed=0
+                for candidate in rows[1:-1]:
+                    snap,up,sha,allocated,ino=candidate
+                    if snap==latest or any(ino==x[4] for x in keep) or total+allocated>budget:continue
+                    if references(up) or not canonical_verify(candidate):held['CANONICAL_PAIR_OR_ACTIVE_REF']+=1;continue
+                    selected.append(candidate);total+=allocated;reclaimed+=allocated
+                    if total>=budget-64*1024**2:break
+                if selected:
+                    print('BOUNDED_GROUP',digest,'ARCHIVE_BYTES',size,'ORIGINAL_INDEPENDENT_COPIES',len(rows),'KEEP_INODES',2,'CANDIDATE_COUNT',len(selected),'ALLOCATED_RECLAIM_BYTES',reclaimed,flush=True)
+                    # Snapshot directory IDs contain timestamps and random ID, never business records.
+                    print('KEEP_SNAPSHOT_IDS',*[x[0].name for x in keep],flush=True)
+                    print('EXACT_CANDIDATE_SNAPSHOT_IDS',*[x[0].name for x in selected],flush=True)
+                    chosen.extend(selected)
+                if total>=budget-64*1024**2:break
+            print('BOUNDED_CANONICAL_PAIR_PASS_COUNT',len(chosen),'PROJECTED_RECLAIM_BYTES',total,'HELD',dict(held),flush=True)
+            print('LOCAL_LATEST_SNAPSHOT_EXCLUDED=true',flush=True)
+            for name in ('status.json','offsite-status.json'):
+                p=Path('/var/lib/operations-command-center-backup')/name
+                if p.is_file() and not p.is_symlink() and p.stat().st_size<4096:
+                    s=json.loads(p.read_text())
+                    output={k:s.get(k) for k in ('last_attempt_at','last_attempt_status','last_success_at','last_success_release') if isinstance(s.get(k),str)}
+                    print('BACKUP_STATUS_METADATA',name,output,flush=True)
+            q=subprocess.run(['systemctl','show','operations-offsite-backup.timer','--property=LoadState,ActiveState,LastTriggerUSec,NextElapseUSecRealtime'],capture_output=True,text=True)
+            print('OFFSITE_TIMER_STATE',dict(l.split('=',1) for l in q.stdout.splitlines() if '=' in l),flush=True)
+            print('NO_OFFSITE_NETWORK_OR_RESTORE_PERFORMED_NO_LINKS_OR_DELETION=true',flush=True)
+            
+            PYELIG
+            DIAG
