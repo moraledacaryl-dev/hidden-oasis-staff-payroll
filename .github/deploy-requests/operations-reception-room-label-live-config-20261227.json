@@ -1,0 +1,14 @@
+{
+  "target": "operations-reception-room-label-production",
+  "release_sha": "8c2dc1f8408a5cfa4f64724c47a8caec210125d0",
+  "reviewed_candidate": "d4a1b3364d2c82e46fb1d4bba653d1dda6c53eac",
+  "previous_operations_sha": "470a0faaefdea5150203b8da8a4023e29108b915",
+  "owner_approved_release": true,
+  "feature_activation_authorized": false,
+  "financial_data_changes_authorized": false,
+  "staff_account_changes_authorized": false,
+  "configuration_changes_authorized": false,
+  "schema_revision": "0024_reception_cash_observation",
+  "previous_schema_revision": "0024_reception_cash_observation",
+  "same_schema_only": true
+}
