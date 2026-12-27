@@ -154,7 +154,7 @@ jobs:
                 need(not references(up),'ARCHIVE_ACTIVE_REFERENCE')
                 for line in Path('/proc/self/mountinfo').read_text().splitlines():
                     mount=re.sub(r'\\([0-7]{3})',lambda x:chr(int(x.group(1),8)),line.split()[4])
-                    need(not within(mount,up),'ARCHIVE_MOUNT_REFERENCE')
+                    need(not within(mount,snap),'ARCHIVE_MOUNT_REFERENCE')
                 st=up.stat()
                 return {
                     'manifest_hash':file_digest(manifest),'upload_sidecar_hash':file_digest(sc),
@@ -186,6 +186,14 @@ jobs:
             preflight={}
             for key in KEEPERS+APPROVED:preflight[key]=snapshot_identity(rows[key])
             keeper=rows[KEEPERS[0]][1];other=rows[KEEPERS[1]][1]
+            # Static installed service paths must not name a selected archive.
+            exact_archive_paths=[str(rows[k][1]).encode() for k in KEEPERS+APPROVED]
+            service_rows=subprocess.check_output(['systemctl','list-units','--all','--type=service','--no-legend','--no-pager','--plain']).decode().splitlines()
+            for row in service_rows:
+                name=row.strip().split()[0] if row.strip() else ''
+                if not name.endswith('.service'):continue
+                result=subprocess.run(['systemctl','show',name,'--property=WorkingDirectory,RootDirectory,ExecStart,ExecStartPre,ExecStartPost,ExecStop,EnvironmentFiles'],capture_output=True)
+                need(result.returncode==0 and not any(p in result.stdout for p in exact_archive_paths),'STATIC_SERVICE_ARCHIVE_REFERENCE')
             need(keeper.stat().st_ino!=other.stat().st_ino,'KEEPERS_NOT_INDEPENDENT')
             need(all(preflight[k]['archive_identity'][-1]==1 for k in KEEPERS+APPROVED),'ORIGINAL_INODE_NOT_INDEPENDENT')
             need(all(preflight[k]['archive_identity'][2:5]==preflight[KEEPERS[0]]['archive_identity'][2:5] for k in APPROVED),'ARCHIVE_PERMISSIONS_DIFFER')
