@@ -1,0 +1,93 @@
+name: Protected read-only Staff staged activator diagnosis
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/diagnose-staff-activator-failure-20261228.yml']
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - name: Whitelist canonical activator phase and error labels only
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 3m
+          script: |
+            set -euo pipefail
+            set +x
+            sudo -n bash -s <<'DIAG'
+            set -euo pipefail
+            set +x
+            set -a
+            source /etc/hiddenoasis/staff-payroll.env
+            set +a
+            repo=/root/repos/hidden-oasis-staff-payroll
+            runtime=/opt/hiddenoasis/staff-payroll
+            test "$(readlink -f "$runtime/current")" = "$runtime/releases/1d62c678c475f104889f809b526a31a4e098ceaa"
+            test "$(cat /var/lib/hiddenoasis/staff-payroll/deployed-sha)" = 1d62c678c475f104889f809b526a31a4e098ceaa
+            test "$(readlink -f /opt/operations-command-center/current)" = /opt/operations-command-center/releases/8c2dc1f8408a5cfa4f64724c47a8caec210125d0
+            test "$(readlink -f /opt/accounting-current)" = /opt/accounting-releases/3105e7affa13779bd02200b24e73ee11228d67a6
+            test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = d68cc26b9648131562afd5a746b198164e8f4d5f
+            test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa
+            for unit in staff-payroll-api staff-payroll-web hiddenoasis-staff-integration-worker operations-backend operations-frontend accounting-backend accounting-frontend pos-backend pos-frontend hiddenoasis-inventory-backend; do systemctl is-active --quiet "$unit"; done
+            for url in http://127.0.0.1:8001/health http://127.0.0.1:3001/login https://staff.hiddenoasis.app/login https://operations.hiddenoasis.app/api/readyz https://accounting.hiddenoasis.app/healthz https://pos.hiddenoasis.app/login https://inventory.hiddenoasis.app/api/v1/ready; do curl -fLsS --max-time 20 -o /dev/null "$url"; done
+            echo FIVE_OLD_RUNTIME_PINS_AND_HEALTH_CONFIRMED=true
+            python3 - <<'PY'
+            from pathlib import Path
+            import re,os,subprocess,shutil,collections,stat
+            repo=Path('/root/repos/hidden-oasis-staff-payroll')
+            new='09d5fed466f27f7b30b4eabb967d906e5f23b7a5'
+            runtime=Path('/opt/hiddenoasis/staff-payroll/releases')/new
+            logs=Path('/var/log/hiddenoasis-staff-release')
+            files=sorted((p for p in logs.glob('privacy-09d5fed466f2.*.log') if p.is_file() and not p.is_symlink() and p.stat().st_uid==0 and stat.S_IMODE(p.stat().st_mode)==0o600),key=lambda x:x.stat().st_mtime_ns,reverse=True)
+            assert files
+            # Only canonical hardcoded messages after the exact activator phase are tested.
+            # No raw log lines, database rows, service status text or arbitrary exceptions.
+            tail=files[0].read_text(errors='replace').split('Activating staged release through canonical safe activator...')[-1]
+            markers={
+            'root_required':'Fatal: must run as root',
+            'dirty_worktree':'Fatal: dirty worktree',
+            'staged_release_missing':'Fatal: staged release missing:',
+            'standalone_missing':'Fatal: standalone server missing from staged release',
+            'canonical_web_unit_missing':'Fatal: canonical web unit missing',
+            'staged_schema_gate_missing':'Fatal: staged schema gate missing',
+            'db_path_unavailable':'Fatal: canonical production database path unavailable',
+            'quiescence_started':'Stopping old runtime before changing current release...',
+            'quiescence_failed':'Pre-switch quiescence failed; restoring untouched current runtime.',
+            'preswitch_readiness_restored':'Pre-switch runtime readiness restored.',
+            'rollback_started':'Activation failed; restoring previous release:',
+            'rollback_restored':'Rollback runtime readiness restored.',
+            'rollback_failed':'ERROR: rollback failed to restore canonical runtime readiness.',
+            'activation_finished':'Staged release activation completed successfully:',
+            'port_web_free':'Port 3001 remained free for 5 consecutive checks.',
+            'port_api_free':'Port 8001 remained free for 5 consecutive checks.',
+            'web_port_failed':'Fatal: port 3001 could not be kept free',
+            'api_port_failed':'Fatal: port 8001 could not be kept free',
+            'web_legacy_active':'Fatal: deprecated web service is active after activation:',
+            'api_legacy_active':'Fatal: deprecated API service is active after activation:',
+            'readiness_pass':'Runtime readiness PASS after',
+            'web_runtime_mask_error':'Failed to mask unit:',
+            'systemd_start_failed':'Job for staff-payroll',
+            'permission_denied':'Permission denied',
+            'no_space_left':'No space left on device',
+            }
+            print('CANONICAL_ACTIVATOR_MARKERS',{k:v in tail for k,v in markers.items()},flush=True)
+            raw=subprocess.check_output(['git','-C',str(repo),'status','--porcelain','-z']).split(b'\0')
+            entries=[l for l in raw if l]
+            known={'apps/web/next-env.d.ts','apps/web/tsconfig.tsbuildinfo','apps/web/.next','apps/web/package-lock.json','apps/web/package.json'}
+            print('SOURCE_WORKTREE_DIRTY_COUNT',len(entries),'KNOWN_GENERATED_PATHS',sorted({os.fsdecode(l[3:]) for l in entries if os.fsdecode(l[3:]) in known}),'UNKNOWN_DIRTY_COUNT',sum(os.fsdecode(l[3:]) not in known for l in entries),flush=True)
+            print('SOURCE_PIN',subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD']).decode().strip(),'STAGED_DIR_PRESENT',runtime.is_dir(),'STAGED_SERVER_PRESENT',(runtime/'apps/web/.next/standalone/server.js').is_file(),'STAGED_SCHEMA_GATE_PRESENT',(runtime/'scripts/schema_release_gate.py').is_file(),'STAGED_PYTHON_EXECUTABLE',os.access(runtime/'.venv-api/bin/python',os.X_OK),flush=True)
+            u=shutil.disk_usage(repo);print('FREE_BYTES',u.free,'TOTAL_BYTES',u.total,flush=True)
+            print('ACTIVATOR_DIAGNOSTIC_READONLY_COMPLETE=true',flush=True)
+            
+            PY
+            DIAG
