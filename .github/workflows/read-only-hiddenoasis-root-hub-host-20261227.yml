@@ -1,0 +1,114 @@
+name: Protected read-only existing Hidden Oasis root launcher host
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/read-only-hiddenoasis-root-hub-host-20261227.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - name: Identify existing root landing host and public links without changing anything
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 8m
+          script: |
+            set -euo pipefail
+            set +x
+            umask 077
+            helper="$(mktemp /tmp/hiddenoasis-root-hub.XXXXXXXX.py)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'PYROOT'
+            from pathlib import Path
+            from html.parser import HTMLParser
+            from urllib.parse import urlsplit
+            import hashlib,json,re,stat,subprocess
+
+            DOMAIN = 'hiddenoasis.app'
+            KNOWN = {'accounting.hiddenoasis.app','pos.hiddenoasis.app','operations.hiddenoasis.app',
+                     'staff.hiddenoasis.app','inventory.hiddenoasis.app'}
+            def cmd(*args):
+                p=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
+                if p.returncode: raise RuntimeError('command_failed')
+                return p.stdout
+            def emit(key,value): print(key+'='+json.dumps(value,sort_keys=True),flush=True)
+
+            class Links(HTMLParser):
+                def __init__(self):
+                    super().__init__();self.links=[];self.current=None
+                def handle_starttag(self,tag,attrs):
+                    if tag=='a':
+                        href=dict(attrs).get('href','')
+                        parts=urlsplit(href)
+                        if parts.scheme=='https' and parts.hostname in KNOWN and not parts.username and not parts.password and not parts.query and not parts.fragment:
+                            self.current=[parts.hostname,parts.path,'']
+                        else: self.current=None
+                def handle_data(self,data):
+                    if self.current is not None:self.current[2]+=data
+                def handle_endtag(self,tag):
+                    if tag=='a' and self.current is not None:
+                        self.current[2]=' '.join(self.current[2].split())[:100]
+                        self.links.append(self.current);self.current=None
+
+            live=cmd('curl','--noproxy','*','-fsS','--max-time','15','https://hiddenoasis.app/')
+            if len(live)>131072:raise SystemExit('PUBLIC_ROOT_BODY_TOO_LARGE')
+            parser=Links();parser.feed(live.decode('utf-8'))
+            emit('PUBLIC_ROOT_KNOWN_APP_LINKS',parser.links)
+            try: config=cmd('nginx','-T').decode('utf-8')
+            except Exception:
+                emit('ROOT_STATIC_SOURCE',{'state':'active_nginx_config_unavailable'})
+                raise SystemExit(0)
+            sections=re.split(r'(?m)^# configuration file ([^\n:]+):\s*$',config)
+            candidates=[]
+            for offset in range(1,len(sections)-1,2):
+                file,text=sections[offset],sections[offset+1]
+                # Match only literal server blocks that name the root domain.
+                # Other configuration is never emitted or traversed for files.
+                for match in re.finditer(r'(?m)^\s*server\s*\{',text):
+                    start=match.end();depth=1;end=start
+                    while end<len(text) and depth:
+                        depth+=(text[end]=='{')-(text[end]=='}');end+=1
+                    if depth:continue
+                    block=text[start:end-1]
+                    names=[name for value in re.findall(r'(?m)^\s*server_name\s+([^;]+);',block) for name in value.split()]
+                    if DOMAIN not in names:continue
+                    roots=set(re.findall(r'(?m)^\s*root\s+(/[^;\s$]+)\s*;',block))
+                    indices=set(re.findall(r'(?m)^\s*index\s+([^;]+);',block))
+                    if len(roots)!=1:
+                        candidates.append({'config':file,'literal_root_verified':False,'proxy_present':bool(re.search(r'(?m)^\s*proxy_pass\s+',block))})
+                        continue
+                    root=Path(next(iter(roots)))
+                    index_names=[v for item in indices for v in item.split() if re.fullmatch(r'[A-Za-z0-9_.-]+\.html?',v)]
+                    index=next(iter(set(index_names))) if len(set(index_names))==1 else 'index.html'
+                    file_path=root/index
+                    approved_roots=[Path('/var/www'),Path('/usr/share/nginx/html'),Path('/srv'),Path('/opt')]
+                    if not any(root.is_relative_to(base) for base in approved_roots):
+                        candidates.append({'config':file,'literal_root_verified':False,'reason':'nonstandard_root_held'})
+                        continue
+                    try:
+                        info=file_path.lstat()
+                        if not stat.S_ISREG(info.st_mode) or not file_path.resolve().is_relative_to(root.resolve()) or info.st_size>131072:raise ValueError
+                        body=file_path.read_bytes()
+                        local=Links();local.feed(body.decode('utf-8'))
+                        candidates.append({'config':file,'root':str(root),'index':str(file_path),'literal_root_verified':True,
+                            'static_body_matches_live':hashlib.sha256(body).digest()==hashlib.sha256(live).digest(),
+                            'links_match_live':local.links==parser.links,'owner_uid':info.st_uid,'mode':oct(stat.S_IMODE(info.st_mode)),
+                            'known_links':local.links})
+                    except Exception:
+                        candidates.append({'config':file,'literal_root_verified':False,'reason':'index_not_safe_or_unavailable'})
+            emit('ROOT_STATIC_SOURCE_CANDIDATES',candidates)
+            emit('ROOT_STATIC_SOURCE_VERIFIED',sum(c.get('static_body_matches_live') is True for c in candidates)==1)
+            PYROOT
+            chmod 0700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then /usr/bin/python3 "$helper"; else sudo -n /usr/bin/python3 "$helper"; fi
