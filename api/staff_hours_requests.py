@@ -13,8 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.security import configured_db_path, require_api_key, require_roles, role_to_key
 from api.staff_self_service import employee_for_user
 from core.active_employee_status import is_active_employee_status
-from core.db import fetchall, fetchone, get_conn, get_setting, now_iso
-from core.observability import manila_now
+from core.db import fetchall, fetchone, get_conn, get_setting
+from core.observability import manila_now, utc_storage_iso as now_iso
 from core.payroll_engine import compute_overlap, shift_window
 from core.schedule_source import trusted_schedule_rows
 
@@ -77,6 +77,8 @@ def ensure_schema(conn: Any) -> None:
             verified_at TEXT NOT NULL,
             UNIQUE(request_id,time_log_id)
         );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_hours_verified_source
+            ON staff_hours_request_verifications(time_log_id);
     """)
 
 
@@ -370,6 +372,8 @@ def check_attendance_verification(conn, request_id:int, log:dict, user:dict, dec
         return row,True
     if prior:
         raise HTTPException(409,"This verified record changed. Review the existing source through controlled correction instead.")
+    if fetchone(conn,"SELECT request_id FROM staff_hours_request_verifications WHERE time_log_id=?",(log["id"],)):
+        raise HTTPException(409,"This attendance is already linked to a verified request. Review the existing approval or use controlled correction.")
     max_hours=eligible_ot(conn,log)
     if not (0<=hours<=max_hours+0.0001):
         raise HTTPException(422,"Approved outside-shift overtime exceeds the actual eligible worked time.")

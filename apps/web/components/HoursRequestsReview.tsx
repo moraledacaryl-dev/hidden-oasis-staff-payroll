@@ -18,7 +18,7 @@ export function HoursRequestsReview() {
   const load=useCallback(async()=>{try{const data=await requestHours("/api/staff-hours-requests?scope=review");setItems(data.items??[]);return data.items as HoursItem[];}catch(e){setError((e as Error).message);return [];}},[]);
   useEffect(()=>{void load();},[load]);
   async function decide(decision:"Approved"|"Declined"){
-    if(!active||reason.trim().length<3){setError("Enter a decision reason.");return;}
+    if(!active||reason.trim().length<3){setError("Enter a reply for the employee.");return;}
     setBusy(true);setError("");
     try{await requestHours(undefined,{operation:"decision",id:active.id,decision,reason});const rows=await load();setActive(rows.find(row=>row.id===active.id)||null);setReason("");}
     catch(e){setError((e as Error).message);}finally{setBusy(false);}
@@ -36,7 +36,7 @@ export function HoursRequestsReview() {
     {active?<section className="card" style={{marginTop:16}}>
       <div className="panel-title"><div><h3>{active.employee_name} · {active.work_date}</h3><p>{active.kind}: {active.reason}</p></div><button className="button small secondary" onClick={()=>setActive(null)}>Close</button></div>
       {active.decision_note?<p>Decision: {active.decision_note}</p>:null}
-      {active.status==="Pending"&&active.may_review?<div className="grid"><label>Decision reason<textarea value={reason} onChange={e=>setReason(e.target.value)} maxLength={1000}/></label><div className="badge-row"><button className="button" disabled={busy} onClick={()=>void decide("Approved")}>Approve request</button><button className="button secondary" disabled={busy} onClick={()=>void decide("Declined")}>Decline request</button></div></div>:null}
+      {active.status==="Pending"&&active.may_review?<div className="grid"><label>Reply to employee<textarea value={reason} onChange={e=>setReason(e.target.value)} maxLength={1000}/><small>This reply is visible to the employee. Keep internal attendance evidence in attendance review.</small></label><div className="badge-row"><button className="button" disabled={busy} onClick={()=>void decide("Approved")}>Approve request</button><button className="button secondary" disabled={busy} onClick={()=>void decide("Declined")}>Decline request</button></div></div>:null}
       {active.cutoff_locked?<p className="form-feedback">This cutoff is locked. Review as a payroll correction; no actual hours can be changed from this request.</p>:null}
       {active.may_review&&!active.cutoff_locked&&["Approved","Declined"].includes(active.status)?<div className="grid">
         <button type="button" className="button secondary" disabled={busy} onClick={()=>void showActual(active.id)}>Review completed actual attendance</button>

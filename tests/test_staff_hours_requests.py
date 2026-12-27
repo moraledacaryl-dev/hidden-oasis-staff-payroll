@@ -99,6 +99,21 @@ class StaffHoursRequestTests(unittest.TestCase):
             self.assertNotIn(secret,json.dumps(own))
         self.assertEqual(hours.own_requests(user=self.other_user)["items"],[])
 
+    def test_one_actual_record_cannot_be_verified_again_through_another_request(self):
+        first=self.request()
+        self.decide(first)
+        self.verify(first)
+        second=self.request(kind="Hours correction")
+        self.decide(second)
+        with self.assertRaises(HTTPException) as duplicate:
+            self.verify(second)
+        self.assertEqual(duplicate.exception.status_code,409)
+        with get_conn(self.path) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM staff_hours_request_verifications").fetchone()[0],1)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM attendance_reviews").fetchone()[0],1)
+        items=hours.own_requests(user=self.user)["items"]
+        self.assertEqual(sum(item["verified_ot_hours"] or 0 for item in items),2)
+
     def test_same_employee_and_out_of_scope_supervisor_cannot_review(self):
         rid=self.request()
         for reviewer in (self.self_manager,self.dept_other,self.payroll,self.user):
