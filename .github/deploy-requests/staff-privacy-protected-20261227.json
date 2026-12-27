@@ -1,0 +1,13 @@
+{
+  "target": "staff-privacy-production",
+  "release_sha": "09d5fed466f27f7b30b4eabb967d906e5f23b7a5",
+  "reviewed_candidate": "404caef4719e5cf00401409a756cc9db404f44f5",
+  "previous_staff_sha": "1d62c678c475f104889f809b526a31a4e098ceaa",
+  "owner_approved_release": true,
+  "feature_activation_authorized": false,
+  "staff_account_changes_authorized": false,
+  "financial_data_changes_authorized": false,
+  "overtime_policy_changes_authorized": false,
+  "same_schema_only": true,
+  "schema_revision": 8
+}
