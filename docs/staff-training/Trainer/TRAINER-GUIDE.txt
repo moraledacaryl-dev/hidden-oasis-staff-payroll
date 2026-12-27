@@ -14,7 +14,7 @@ intentionally open another practice account to show the complete handover.
 The lesson names the fictional account. No live account is needed.
 
 COURSE
-Employees: schedule acknowledgement, time adjustment requests, leave, payslips.
+Employees: published schedule acknowledgement, shift change requests, leave, approved hours and their own payslip. Ask payroll to check an error.
 General Manager: mobile scheduling, publication, rest days, actual time,
 attendance corrections, leave decisions, and clear HR notes.
 HR & payroll: staff records, example advances, payroll preparation, benefits.

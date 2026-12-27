@@ -150,18 +150,10 @@ def published_self_service(
                ORDER BY date(record_date) DESC,id DESC LIMIT 100""",
             (employee_id,),
         ) if employee_id else []
-        attendance = fetchall(
-            conn,
-            """
-            SELECT work_date, actual_in, actual_out, attendance_status, is_absent,
-                   absence_type, approved_ot_hours, notes
-            FROM time_logs
-            WHERE employee_id=?
-            ORDER BY date(work_date) DESC, id DESC
-            LIMIT 90
-            """,
-            (employee_id,),
-        ) if employee_id else []
+        # Staff self-service is not a time-clock audit surface. The employee's
+        # final payable regular/OT hours come from their approved payroll items.
+        # Never select source punches, inferred/corrected shift ends, or internal
+        # attendance-review notes into this response.
         cash_advances = fetchall(
             conn,
             """
@@ -200,7 +192,7 @@ def published_self_service(
         data["leave_balances"] = leave_balances
         data["leave_requests"] = leave_requests
         data["hr_records"] = hr_records
-        data["attendance"] = attendance
+        data["attendance"] = []  # Legacy-safe empty field for previously loaded clients.
         data["cash_advances"] = cash_advances
         data["coworker_shifts"] = coworker_shifts
         return data
