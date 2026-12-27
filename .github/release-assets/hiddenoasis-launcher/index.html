@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en-PH">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#185b46">
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Hidden Oasis | Work apps</title>
+<style>
+:root{color-scheme:light;--forest:#185b46;--forest-dark:#133d31;--mint:#c5e7d1;--ink:#202b2b;--canvas:#f3f5f6;--muted:#50635c;--line:#d7e2dd}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;min-height:100svh;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:radial-gradient(ellipse at 12% 0,#e4f1e9 0,transparent 42%),var(--canvas)}
+main{width:min(100% - 2rem,1000px);margin:0 auto;padding:clamp(1.5rem,5vh,4rem) 0}
+.brand{display:flex;gap:.9rem;align-items:center;margin-bottom:clamp(1rem,3vh,1.75rem)}
+.mark{width:3.1rem;height:3.1rem;flex:0 0 3.1rem;border-radius:.9rem;display:grid;place-items:center;background:var(--forest);color:#fff;font-size:1.05rem;font-weight:750;letter-spacing:.05em}
+.brand strong{display:block;color:var(--forest-dark);font-size:1.15rem;line-height:1.2}
+.brand small{display:block;color:var(--muted);font-weight:500;margin-top:.15rem}
+.hero{border-radius:1.3rem;padding:clamp(1.35rem,4vw,2.5rem);background:linear-gradient(120deg,var(--forest-dark),var(--forest));color:white;margin-bottom:clamp(1.2rem,3vh,1.75rem);box-shadow:0 9px 28px #163d3110}
+.hero h1{margin:0 0 .4rem;font-size:clamp(1.8rem,4vw,2.6rem);line-height:1.15;letter-spacing:-.035em;font-weight:700}
+.hero p{margin:0;color:#d9efe0;line-height:1.5;font-size:.98rem}
+.apps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}
+.app{min-width:0;display:grid;grid-template-columns:3.25rem minmax(0,1fr) 1.1rem;gap:.8rem;align-items:center;min-height:7.15rem;padding:1.15rem;border-radius:1rem;text-decoration:none;color:var(--ink);background:#fff;border:1px solid var(--line);box-shadow:0 2px 7px #202b2b08;transition:border-color .15s,transform .15s,box-shadow .15s}
+.app:hover{border-color:#709e8b;transform:translateY(-2px);box-shadow:0 7px 15px #173c3014}
+.app:focus-visible{outline:3px solid #996118;outline-offset:3px;border-color:var(--forest)}
+.icon{display:grid;place-items:center;width:3.25rem;height:3.25rem;border-radius:.82rem;background:#e5f0e9;color:var(--forest)}
+.icon svg{display:block;width:1.65rem;height:1.65rem;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.app:nth-child(2) .icon{background:#e9ebfa;color:#4954a3}
+.app:nth-child(3) .icon{background:#e8eefb;color:#2857a8}
+.app:nth-child(4) .icon{background:#f3f2e8;color:#185b46}
+.app:nth-child(5) .icon{background:#e8f1ed;color:#246b61}
+.copy{min-width:0;overflow-wrap:anywhere}
+.app strong{display:block;color:var(--ink);font-size:1.07rem;line-height:1.25;font-weight:700}
+.app small{display:block;margin-top:.25rem;color:var(--muted);font-size:.86rem;line-height:1.35}
+.arrow{color:var(--forest);font-size:1.1rem;font-weight:650}
+footer{margin-top:clamp(1rem,3vh,1.75rem);color:var(--muted);font-size:.82rem;text-align:center}
+@media(max-width:850px){.apps{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:540px){main{width:min(100% - 1.5rem,1000px);padding:1.25rem 0}.apps{grid-template-columns:1fr;gap:.65rem}.app{min-height:5.65rem;padding:.92rem}.hero{padding:1.25rem}.hero p{font-size:.9rem}.brand{margin-bottom:1rem}}
+@media(prefers-reduced-motion:reduce){.app{transition:none}.app:hover{transform:none}}
+</style>
+</head>
+<body>
+<main aria-label="Hidden Oasis work apps">
+<header class="brand"><span class="mark" aria-hidden="true">HO</span><div><strong>Hidden Oasis</strong><small>Resort &amp; Restaurant</small></div></header>
+<section class="hero" aria-labelledby="launcher-title"><h1 id="launcher-title">Work apps</h1><p>Choose an app. Use your existing account for that app.</p></section>
+<nav class="apps" aria-label="Open a work app">
+<a class="app" href="https://operations.hiddenoasis.app" target="_blank" rel="noopener noreferrer"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="17" rx="2"/><path d="M9 4V2h6v2M8 10h1m3 0h4m-8 4h1m3 0h4m-8 4h1m3 0h4"/></svg></span><span class="copy"><strong>Operations</strong><small>Rooms, shifts &amp; tasks</small></span><span class="arrow" aria-hidden="true">↗</span></a>
+<a class="app" href="https://pos.hiddenoasis.app" target="_blank" rel="noopener noreferrer"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="9" rx="2"/><path d="M4 21h16l-2-5H6l-2 5zM9 7h6M12 16v-4"/></svg></span><span class="copy"><strong>POS</strong><small>Orders, payments &amp; tickets</small></span><span class="arrow" aria-hidden="true">↗</span></a>
+<a class="app" href="https://inventory.hiddenoasis.app" target="_blank" rel="noopener noreferrer"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m3 8 9-5 9 5v9l-9 5-9-5V8zm0 0 9 5 9-5m-9 5v9M8 5l8 5"/></svg></span><span class="copy"><strong>Inventory</strong><small>Stock, recipes &amp; requests</small></span><span class="arrow" aria-hidden="true">↗</span></a>
+<a class="app" href="https://accounting.hiddenoasis.app" target="_blank" rel="noopener noreferrer"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 11h2m4 0h2m-8 4h2m4 0h2m-8 3h2m4 0h2"/></svg></span><span class="copy"><strong>Accounting</strong><small>Transactions &amp; reports</small></span><span class="arrow" aria-hidden="true">↗</span></a>
+<a class="app" href="https://staff.hiddenoasis.app" target="_blank" rel="noopener noreferrer"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 21v-3c0-3 2-5 6-5s6 2 6 5v3H3zM16 5c3 0 4 5 1 6m0 3c3 0 4 2 4 5v2"/></svg></span><span class="copy"><strong>Staff</strong><small>Schedule &amp; staff records</small></span><span class="arrow" aria-hidden="true">↗</span></a>
+</nav>
+<footer>For authorized Hidden Oasis staff.</footer>
+</main>
+</body>
+</html>
