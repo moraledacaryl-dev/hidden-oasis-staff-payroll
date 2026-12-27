@@ -1,0 +1,129 @@
+name: Protected read-only Operations room stage preflight
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/read-only-operations-room-stage-preflight-20261227.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - name: Read exact release preflight assertions separately
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 8m
+          script: |
+            set -euo pipefail
+            set +x
+            umask 077
+            helper="$(mktemp /tmp/room-stage-preflight.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'CHECK'
+            #!/usr/bin/env bash
+            set -uo pipefail
+            old=c2dbb254221afb97e074e7ba5a483040aec9cb43
+            oldschema=0024_reception_cash_observation
+            app=/opt/operations-command-center
+            current="$app/current"
+            public=https://operations.hiddenoasis.app
+            show() { local label="$1"; shift; if "$@" >/dev/null 2>&1; then echo "$label=true"; else echo "$label=false"; fi; }
+            forwarded_status() { curl --noproxy '*' --silent --show-error --max-time 20 --header 'X-Forwarded-For: 192.0.2.1' --output /dev/null --write-out '%{http_code}' "$1"; }
+            http_status() { curl --noproxy '*' --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' "$1"; }
+            # Resolve the running Operations database without disclosing credentials.
+            opsdb="$(/usr/bin/python3 - <<'PYDB'
+            import subprocess,re
+            from pathlib import Path
+            from urllib.parse import urlsplit
+            pid=int(subprocess.check_output(['systemctl','show','operations-backend.service','--property=MainPID','--value'],text=True))
+            assert pid>0
+            env=dict(x.split(b'=',1) for x in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in x)
+            url=urlsplit(env[b'DATABASE_URL'].decode())
+            assert url.scheme in ('postgres','postgresql','postgresql+psycopg','postgresql+psycopg2')
+            assert url.hostname in (None,'127.0.0.1','localhost','::1') and url.port in (None,5432)
+            assert not url.query and not url.fragment
+            name=url.path.lstrip('/')
+            assert re.fullmatch(r'[A-Za-z0-9_]+',name)
+            print(name)
+            PYDB
+            )"
+            sql() { sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -d "$1" -Atqc "BEGIN READ ONLY; $2; COMMIT;"; }
+            migration() { sql "$opsdb" 'SELECT version_num FROM alembic_version'; }
+            flag_guard() {
+              /usr/bin/python3 - <<'PYENV'
+            from pathlib import Path
+            import subprocess,json,re
+            def env(unit):
+                pid=int(subprocess.check_output(['systemctl','show',unit,'--property=MainPID','--value'],text=True).strip())
+                assert pid>0
+                return dict(part.split(b'=',1) for part in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in part)
+            off={b'',b'false',b'0',b'no',b'off'}
+            expected={
+                'accounting-backend.service':(b'ACCOUNTING_RECEPTION_', {b'ACCOUNTING_RECEPTION_DRAWER_SUMMARY_ENABLED',b'ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_ENABLED'}, {b'ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED'}),
+                'pos-backend.service':(b'POS_RECEPTION_', {b'POS_RECEPTION_SUMMARY_ENABLED'}, {b'POS_BREAKFAST_PRESELECTION_ENABLED'}),
+                'staff-payroll-api.service':(b'STAFF_RECEPTION_', {b'STAFF_RECEPTION_STATUS_ENABLED'},set()),
+                'operations-backend.service':(b'RECEPTION_', {b'RECEPTION_POS_SUMMARY_ENABLED',b'RECEPTION_STAFFING_ENABLED',b'RECEPTION_ACCOUNTING_DRAWER_SUMMARY_ENABLED',b'RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_ENABLED'},set()),
+                }
+            es={}
+            for unit,(prefix,on,extra) in expected.items():
+                e=env(unit);es[unit]=e
+                assert all(e.get(k,b'')==b'true' for k in on)
+                assert all(v.strip().lower() in off for k,v in e.items() if k.startswith(prefix) and k.endswith(b'_ENABLED') and k not in on)
+                assert all(e.get(k,b'').strip().lower() in off for k in extra)
+            a=es['accounting-backend.service'];p=es['pos-backend.service'];s=es['staff-payroll-api.service'];o=es['operations-backend.service']
+            assert a[b'ACCOUNTING_RECEPTION_BOOKINGS_PROPERTY_ID']==b'253718'
+            assert not a.get(b'ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_BEDS24_TOKEN',b'').strip()
+            assert not a.get(b'ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_KEY',b'').strip()
+            assert not o.get(b'RECEPTION_ACCOUNTING_BOOKING_SCHEDULE_KEY',b'').strip()
+            assert o.get(b'RECEPTION_PHYSICAL_CASH_CAPTURE_AUTHORITY',b'').strip().lower() in off
+            ids=[x.strip() for x in o[b'RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_USER_IDS'].split(b',')]
+            assert len(ids)==len(set(ids))==3 and all(re.fullmatch(b'[1-9][0-9]{0,9}',v) for v in ids)
+            assert all(set(o[k].split(b','))==set(ids) for k in (b'RECEPTION_POS_SUMMARY_USER_IDS',b'RECEPTION_STAFFING_USER_IDS',b'RECEPTION_ACCOUNTING_DRAWER_SUMMARY_USER_IDS'))
+            links=json.loads(o[b'RECEPTION_STAFF_EMPLOYEE_LINKS_JSON']);assert set(links)=={x.decode() for x in ids}
+            keys=[a[b'ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY'],a[b'ACCOUNTING_RECEPTION_CASH_KEY'],p[b'POS_RECEPTION_SUMMARY_KEY'],s[b'STAFF_RECEPTION_STATUS_KEY']]
+            assert len(set(keys))==4 and all(len(x)>=32 for x in keys)
+            assert keys==[o[b'RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_KEY'],o[b'RECEPTION_ACCOUNTING_CASH_KEY'],o[b'RECEPTION_POS_SUMMARY_KEY'],o[b'RECEPTION_STAFFING_KEY']]
+            print('EXISTING_FOUR_SOURCES_AND_NEW_LIST_DEFAULT_OFF=true')
+            PYENV
+            }
+            show OPS_OLD_LINK test "$(readlink -f "$current")" = "$app/releases/$old"
+            show OPS_SCHEMA test "$(migration)" = "$oldschema"
+            for unit in operations-backend operations-frontend operations-guide-reminders.timer accounting-backend accounting-frontend accounting-operations-outbox pos-backend pos-frontend pos-sync-worker hiddenoasis-inventory-backend staff-payroll-api staff-payroll-web hiddenoasis-staff-integration-worker; do
+              show "SERVICE_$unit" systemctl is-active --quiet "$unit"
+            done
+            show OPS_PUBLIC_READY_PIN test "$(curl -fsS --max-time 15 "$public/api/readyz" | python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["ready"] is True; print(p["release_sha"])')" = "$old"
+            show ACCOUNTING_PIN test "$(readlink -f /opt/accounting-current)" = /opt/accounting-releases/47b2b4bf70f10b02684d37f2a74809ff4d8a38a7
+            show POS_PIN test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = d68cc26b9648131562afd5a746b198164e8f4d5f
+            show STAFF_PIN test "$(readlink -f /opt/hiddenoasis/staff-payroll/current)" = /opt/hiddenoasis/staff-payroll/releases/1d62c678c475f104889f809b526a31a4e098ceaa
+            show INVENTORY_PIN test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa
+            show ACCOUNTING_SCHEMA test "$(sql hiddenoasis_erp_live 'SELECT version_num FROM alembic_version')" = 0020_breakfast_preselection
+            show POS_SCHEMA test "$(sql hiddenoasis_pos_live 'SELECT version_num FROM alembic_version')" = 0017_breakfast_drink_task
+            show INVENTORY_SCHEMA test "$(sql hiddenoasis_inventory_live 'SELECT version_num FROM alembic_version')" = 0042_request_departments
+            for url in http://127.0.0.1:8000/healthz http://127.0.0.1:8100/readyz http://127.0.0.1:8300/api/v1/ready https://staff.hiddenoasis.app/login; do
+              echo "HEALTH $url $(http_status "$url")"
+            done
+            for endpoint in booking-source-evidence daily-drawer-summary booking-mirror-list booking-schedule daily-cash; do
+              echo "SOURCE $endpoint loopback=$(http_status "http://127.0.0.1:8000/api/integrations/reception/$endpoint") public=$(http_status "https://accounting.hiddenoasis.app/api/integrations/reception/$endpoint") forwarded=$(forwarded_status "http://127.0.0.1:8000/api/integrations/reception/$endpoint")"
+            done
+            echo "POS_STATION_STATUS=$(http_status http://127.0.0.1:8100/api/kitchen/operations-summary)"
+            echo "POS_BREAKFAST_STATUS=$(http_status http://127.0.0.1:8100/api/kitchen/operations-breakfast-plans)"
+            echo "STAFF_STATUS=$(http_status http://127.0.0.1:8001/api/v1/integrations/reception/staffing)"
+            show FLAGS_PRESERVED flag_guard
+            echo OPS_PREFLIGHT_READ_ONLY_COMPLETE
+            CHECK
+            chmod 0600 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              flock -n /run/hiddenoasis-connected-workflows.release.lock /bin/bash "$helper"
+            else
+              sudo -n flock -n /run/hiddenoasis-connected-workflows.release.lock /bin/bash "$helper"
+            fi
