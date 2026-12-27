@@ -1,0 +1,17 @@
+{
+  "target": "reception-private-accounting-folio-details",
+  "property_id": "253718",
+  "operations_sha": "470a0faaefdea5150203b8da8a4023e29108b915",
+  "accounting_sha": "72166dccd3c5f24d29e379d45ad1c27beae816e3",
+  "owner_approved_activation": true,
+  "accounting_folio_details_authorized": true,
+  "operations_folio_details_authorized": true,
+  "reuse_existing_booking_evidence_key": true,
+  "existing_five_panels_preserved": true,
+  "financial_data_changes_authorized": false,
+  "staff_account_changes_authorized": false,
+  "operations_stage_run_id": 52098662307,
+  "operations_stage_sha": "ba12f4a6aecbd5d361b0157e814b65b32bb85e96",
+  "activation_preflight_run_id": 52099325243,
+  "activation_preflight_sha": "a7a28835139e06b878992f1b479f7b95194a52df"
+}
