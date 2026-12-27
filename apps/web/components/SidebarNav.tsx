@@ -2,11 +2,13 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useState } from "react";
 import {
   Banknote,
   CalendarDays,
   ChartNoAxesCombined,
   CircleUserRound,
+  ChevronDown,
   ClipboardCheck,
   Clock3,
   DatabaseBackup,
@@ -45,6 +47,7 @@ const icons: Record<string, LucideIcon> = {
   "/cutoff": ClipboardCheck,
   "/payroll": Banknote,
   "/payroll/holidays": CalendarDays,
+  "/payroll/benefits": HandCoins,
   "/payroll/runs": History,
   "/payslips": ReceiptText,
   "/reports/operations": ListChecks,
@@ -69,16 +72,36 @@ export function SidebarNav({ role }: { role: RoleKey }) {
   const pathname = usePathname();
   const visibleItems = navGroups.flatMap((group) => group.items).filter((item) => item.roles.includes(role));
   const activeHref = activeHrefFor(pathname, visibleItems.map((item) => item.href));
+  const [overrides, setOverrides] = useState<{ pathname: string; groups: Record<number, boolean> }>({ pathname, groups: {} });
 
   return (
     <nav className={styles.nav} aria-label="Main navigation" data-sidebar-scroll>
       {navGroups.map((group, index) => {
         const items = group.items.filter((item) => item.roles.includes(role));
         if (!items.length) return null;
+        const containsActive = items.some((item) => item.href === activeHref);
+        const defaultOpen = containsActive || (pathname === "/" && group.label === "Operations");
+        const open = !group.label || (overrides.pathname === pathname ? overrides.groups[index] ?? defaultOpen : defaultOpen);
+        const listId = `sidebar-group-${index}`;
         return (
           <section className={styles.section} key={`${group.label || "primary"}-${index}`}>
-            {group.label ? <div className={styles.label}>{group.label}</div> : null}
-            <div className={styles.list}>
+            {group.label ? <>
+              <button
+                className={styles.groupToggle}
+                type="button"
+                aria-expanded={open}
+                aria-controls={listId}
+                onClick={() => setOverrides((old) => ({
+                  pathname,
+                  groups: { ...(old.pathname === pathname ? old.groups : {}), [index]: !open },
+                }))}
+              >
+                <span>{group.label}</span>
+                <ChevronDown aria-hidden="true" size={14} className={open ? styles.chevronOpen : undefined} />
+              </button>
+              <div className={styles.railDivider} aria-hidden="true" />
+            </> : null}
+            <div id={listId} className={`${styles.list} ${!open ? styles.listHidden : ""}`}>
               {items.map((item) => {
                 const Icon = icons[item.href] || FileText;
                 const active = item.href === activeHref;
