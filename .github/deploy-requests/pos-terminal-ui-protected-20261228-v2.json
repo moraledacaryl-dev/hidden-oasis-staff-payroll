@@ -1,0 +1,13 @@
+{
+  "target": "pos-terminal-ui-production",
+  "release_sha": "6a8e393d8437e94d65ae182946b0118732014384",
+  "reviewed_candidate": "a277f0be662869b55b29d7f360da1fb0ee9974c0",
+  "release_tree": "68ab2fb83a233c9d28a19049b1656d97a89b93d8",
+  "previous_pos_sha": "d68cc26b9648131562afd5a746b198164e8f4d5f",
+  "schema_revision": "0017_breakfast_drink_task",
+  "owner_approved_release": true,
+  "feature_activation_authorized": false,
+  "financial_data_changes_authorized": false,
+  "staff_account_changes_authorized": false,
+  "configuration_changes_authorized": false
+}
