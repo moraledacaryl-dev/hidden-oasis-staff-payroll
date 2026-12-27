@@ -1,0 +1,98 @@
+name: Protected read-only Accounting room mirror readiness
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/read-only-accounting-room-mirror-20261227.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  verify-live-readiness:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 12
+    steps:
+      - name: Read property-scoped booking evidence and owner identity booleans
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 10m
+          script: |
+            set -euo pipefail
+            set +x
+            umask 077
+            helper="$(mktemp /tmp/reception-room-mirror-readiness.XXXXXXXX.py)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'CHECK_READINESS'
+            import hashlib,json,os,re,subprocess
+            from datetime import datetime,timezone,date
+            from pathlib import Path
+            from urllib.parse import urlsplit
+            from zoneinfo import ZoneInfo
+            def cmd(*args,stdin=None):
+             p=subprocess.run(args,input=stdin,text=True,capture_output=True,timeout=40)
+             if p.returncode: raise RuntimeError("COMMAND_FAILED")
+             return p.stdout.strip()
+            def env(unit,keys):
+             pid=int(cmd("systemctl","show",unit,"--property=MainPID","--value"))
+             if pid<=0: raise RuntimeError("SERVICE_INACTIVE")
+             out={}
+             for entry in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
+              k,sep,v=entry.partition(b"=")
+              if sep and k.decode("ascii",errors="ignore") in keys: out[k.decode("ascii")]=v.decode("utf-8",errors="strict")
+             return out
+            def pg(db,query):
+             if not re.fullmatch(r"[A-Za-z0-9_]{1,63}",db): raise RuntimeError("DB_SCOPE")
+             return json.loads(cmd("sudo","-u","postgres","psql","-X","-q","-v","ON_ERROR_STOP=1","-d",db,"-At",stdin="BEGIN READ ONLY; SET LOCAL statement_timeout='20s'; "+query+"; ROLLBACK;"))
+            def main():
+             if Path("/opt/operations-command-center/current").resolve().name!="c2dbb254221afb97e074e7ba5a483040aec9cb43" or Path("/opt/accounting-current").resolve().name!="7e71672bbb4c81000380ded4549d45e5b5974176": raise RuntimeError("CURRENT_RELEASE_CHANGED")
+             oe=env("operations-backend.service",{"DATABASE_URL","RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_ENABLED","RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_USER_IDS","RECEPTION_ACCOUNTING_BOOKING_SCHEDULE_ENABLED"})
+             ae=env("accounting-backend.service",{"ACCOUNTING_RECEPTION_BOOKINGS_PROPERTY_ID","ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_ENABLED","ACCOUNTING_RECEPTION_BOOKING_SCHEDULE_ENABLED"})
+             if ae.get("ACCOUNTING_RECEPTION_BOOKINGS_PROPERTY_ID")!="253718" or any(x.get(k)!="true" for x,k in [(ae,"ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_ENABLED"),(oe,"RECEPTION_ACCOUNTING_BOOKINGS_EVIDENCE_ENABLED")]): raise RuntimeError("PROPERTY_SCOPE_MISMATCH")
+             url=urlsplit(oe.get("DATABASE_URL",""))
+             if url.scheme not in {"postgresql","postgresql+psycopg","postgresql+psycopg2","postgres"} or url.hostname not in {None,"127.0.0.1","localhost","::1"}: raise RuntimeError("OPS_DB_NOT_LOCAL")
+             owner_hash='3c3b317d1e022fafb6493b4e12748de3'
+             # Only verified owner identity booleans and aggregate counts, not names/email/IDs.
+             scope=pg(url.path.lstrip("/"),f"""SELECT json_build_object('active_named_owner_count',count(*) FILTER(WHERE role='owner' AND is_active AND email IS NOT NULL AND password_hash IS NOT NULL),'known_owner_email_exact_matches',count(*) FILTER(WHERE role='owner' AND is_active AND email IS NOT NULL AND password_hash IS NOT NULL AND md5(lower(trim(email)))='{owner_hash}')) FROM users""")
+             print("OWNER_ACCOUNT_SCOPE="+json.dumps(scope,sort_keys=True))
+             day=datetime.now(ZoneInfo("Asia/Manila")).date()
+             # Only property-scoped today records; SQL returns boolean/controlled aggregate metadata,
+             # never guest name, booking IDs, balance amounts, contact info, or snapshot.
+             evidence=pg("hiddenoasis_erp_live",f"""WITH candidates AS (
+             SELECT m.beds24_check_in ci,m.beds24_check_out co,m.last_synced_at sync_time,
+             (m.beds24_unit_name IS NOT NULL AND trim(m.beds24_unit_name)<>'') AS unit_label,
+             (m.beds24_room_name IS NOT NULL AND trim(m.beds24_room_name)<>'') AS room_label,
+             (b.guest_name IS NOT NULL AND trim(b.guest_name)<>'' AND regexp_replace(lower(b.guest_name),'[^a-z0-9]','','g') NOT IN ('unnamedguest','unknownguest','guest','unknown','noguest','na','none','tba','pending')) AS guest_label,
+             (m.beds24_num_adult BETWEEN 0 AND 100 AND m.beds24_num_child BETWEEN 0 AND 100) AS counts_present,
+             m.beds24_total_balance IS NOT NULL AS balance_mapped,
+             COALESCE(m.raw_snapshot,'{{}}')::jsonb AS raw, lower(b.status) local_status
+             FROM beds24_booking_maps m JOIN bookings b ON b.id=m.local_booking_id AND b.external_source='beds24' AND b.external_booking_id=m.beds24_booking_id
+             WHERE m.beds24_property_id='253718' AND m.sync_status='synced' AND m.beds24_check_in<='{day.isoformat()}' AND m.beds24_check_out>='{day.isoformat()}'
+             LIMIT 101
+             ), filtered AS (
+             SELECT *, lower(coalesce(raw->>'status','')) s,lower(coalesce(raw->>'subStatus','')) ss,lower(coalesce(raw->>'statusCode','')) sc FROM candidates
+             ), accepted AS (
+             SELECT * FROM filtered WHERE ci ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}$' AND co ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}$' AND ci<co
+             AND local_status NOT IN ('cancelled','no_show') AND NOT (ARRAY[s,ss,sc] && ARRAY['cancelled','canceled','noshow','no_show'])
+             AND ARRAY[s,ss,sc] && ARRAY['new','reserved','confirmed','booked','arrived','checkedin','checked_in','inhouse','in_house','staying','checkedout','checked_out','departed','completed']
+             )
+             SELECT json_build_object('today_linked_candidates',(SELECT count(*) FROM candidates),'source_status_eligible',count(*),'arrival_rows',count(*) FILTER(WHERE ci='{day.isoformat()}'),'departure_rows',count(*) FILTER(WHERE co='{day.isoformat()}'),'stay_rows',count(*) FILTER(WHERE ci<'{day.isoformat()}' AND co>'{day.isoformat()}'),'guest_label_rows',count(*) FILTER(WHERE guest_label),'room_label_rows',count(*) FILTER(WHERE room_label),'unit_label_rows',count(*) FILTER(WHERE unit_label),'guest_counts_rows',count(*) FILTER(WHERE counts_present),'explicit_php_balance_rows',count(*) FILTER(WHERE balance_mapped AND raw->>'currency'='PHP' AND raw->>'totalBalance' IS NOT NULL),'latest_eligible_sync',max(sync_time),'oldest_eligible_sync',min(sync_time)) FROM accepted""")
+             print("TODAY_PARTIAL_BOOKING_MIRROR="+json.dumps(evidence,sort_keys=True))
+             print("READ_ONLY_MIRROR_READY_CHECK_COMPLETE")
+            if __name__=="__main__":
+             try: main()
+             except Exception:
+              print("READ_ONLY_MIRROR_CHECK_BLOCKED",flush=True);raise SystemExit(2)
+            CHECK_READINESS
+            chmod 0600 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              flock -n /run/hiddenoasis-connected-workflows.release.lock /usr/bin/python3 "$helper"
+            else
+              sudo -n flock -n /run/hiddenoasis-connected-workflows.release.lock /usr/bin/python3 "$helper"
+            fi
