@@ -7,3 +7,11 @@
 .active .icon{color:#fff;background:transparent}
 :global(html[data-sidebar-collapsed]) .label{border-color:#dce4d9}
 @media(max-width:920px){:global(html[data-sidebar-collapsed]) .label{color:#718273}}
+
+/* Management groups stay compact without removing any existing role-visible route. */
+.groupToggle{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:34px;padding:8px 11px 5px;text-align:left;background:none;border:0;border-radius:8px;color:#526b60;font:inherit;font-size:11px;font-weight:680;letter-spacing:.035em;cursor:pointer}
+.groupToggle:hover{background:#edf3ea;color:#174c3a}.groupToggle:focus-visible{outline:2px solid #176b63;outline-offset:1px}
+.groupToggle svg{flex:none;transition:transform .16s ease}.chevronOpen{transform:rotate(180deg)}
+.listHidden{display:none}.railDivider{display:none}
+@media(min-width:921px){:global(html[data-sidebar-collapsed]) .groupToggle{display:none}:global(html[data-sidebar-collapsed]) .railDivider{display:block;margin:4px 8px;border-top:1px solid #dce4d9}:global(html[data-sidebar-collapsed]) .listHidden{display:grid}}
+@media(prefers-reduced-motion:reduce){.groupToggle svg{transition:none}}
