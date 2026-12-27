@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi import HTTPException
-from api import server, staff_hours_requests as hours
+from api import server, schedules, staff_hours_requests as hours
 from api.main import AttendanceDecisionRequest
 from api.payroll_revision_service import ensure_workflow_schema
 from api.schedules import ensure_schema as ensure_schedule_schema
@@ -129,6 +129,59 @@ class StaffHoursRequestTests(unittest.TestCase):
         self.assertEqual(denied.exception.status_code,404)
         hours.withdraw_request(rid,user=self.user)
         self.assertEqual(hours.own_requests(user=self.user)["items"][0]["status"],"Withdrawn")
+
+    def popup(self, user=None, status="Needs Review", approved=0, out="19:00"):
+        payload=schedules.DayActualPayload(shift_id=self.shift,employee_id=self.staff,
+            shift_date=self.date,actual_in="08:00",actual_out=out,
+            attendance_status=status,approved_ot_hours=approved,notes="Synthetic evidence entered")
+        with patch.object(schedules,"DB_PATH",self.path), patch.object(schedules,"require_schedule_editor",return_value=user or self.manager):
+            return schedules.save_day_actual(payload,authorization=None,x_api_key=None)
+
+    def test_ordinary_actual_popup_without_request_remains_unchanged(self):
+        self.popup(status="Approved",approved=1)
+        self.assertEqual(self.current_log()["approved_ot_hours"],1)
+        self.assertEqual(self.current_log()["attendance_status"],"Approved")
+
+    def test_request_date_popup_cannot_bypass_independent_actual_approval(self):
+        rid=self.request()
+        self.decide(rid,"Declined")
+        before=self.current_log()
+        for status, amount in (("Approved",0),("Needs Review",2),("Approved",2)):
+            with self.assertRaises(HTTPException) as denied:
+                self.popup(status=status,approved=amount)
+            self.assertEqual(denied.exception.status_code,409)
+        for user in (self.self_manager,self.dept_other):
+            with self.assertRaises(HTTPException) as denied:
+                self.popup(user=user)
+            self.assertEqual(denied.exception.status_code,403)
+        self.assertEqual(self.current_log(),before)
+        # Legitimate actual evidence is still saved and independent actual
+        # verification may approve completed work despite declined permission.
+        self.popup(user=self.payroll,out="18:30")
+        self.assertEqual(self.current_log()["actual_out"],"18:30")
+        with self.assertRaises(HTTPException) as excess:
+            self.verify(rid,total=2)
+        self.assertEqual(excess.exception.status_code,422)
+        self.verify(rid,total=1.5)
+        saved=self.current_log()
+        with self.assertRaises(HTTPException) as overwrite:
+            self.popup(out="17:00")
+        self.assertEqual(overwrite.exception.status_code,409)
+        self.assertEqual(self.current_log(),saved)
+        with get_conn(self.path) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM time_logs").fetchone()[0],1)
+
+    def test_request_date_popup_respects_cutoff_lock(self):
+        rid=self.request()
+        self.decide(rid)
+        with get_conn(self.path) as conn:
+            conn.execute("""INSERT INTO payroll_runs(period_start,period_end,payout_date,run_label,status,created_at)
+                VALUES('2025-01-01','2025-01-15','2025-01-16','Paid history','Paid',?)""",(now_iso(),))
+        before=self.current_log()
+        with self.assertRaises(HTTPException) as denied:
+            self.popup(out="18:30")
+        self.assertEqual(denied.exception.status_code,409)
+        self.assertEqual(self.current_log(),before)
 
     def test_excess_incomplete_and_overlapping_work_rejected(self):
         rid=self.request()

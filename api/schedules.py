@@ -837,6 +837,10 @@ def save_day_actual(payload: DayActualPayload, authorization: str | None = Heade
     conn = get_conn(DB_PATH)
     try:
         ensure_schema(conn)
+        has_hours_table = table_exists(conn, "staff_hours_requests")
+        if has_hours_table:
+            # Serialize against a new request or verification for this date.
+            conn.execute("BEGIN IMMEDIATE")
         if not employee_exists(conn, payload.employee_id):
             raise HTTPException(status_code=404, detail="Employee not found.")
         if fetch_leave(conn, payload.employee_id, shift_date):
@@ -900,6 +904,12 @@ def save_day_actual(payload: DayActualPayload, authorization: str | None = Heade
             shift_date,
             int(payload.shift_id) if payload.shift_id else None,
         )
+        if has_hours_table:
+            from api.staff_hours_requests import guard_schedule_actual_entry
+            guard_schedule_actual_entry(
+                conn, payload.employee_id, shift_date, user, existing,
+                status_value, float(payload.approved_ot_hours or 0),
+            )
         before = dict(existing) if existing else None
         was_needs_review = existing and str(existing.get("attendance_status") or "") == "Needs Review"
         explicitly_approved = status_value == "Approved"
