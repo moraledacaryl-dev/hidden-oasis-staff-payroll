@@ -21,6 +21,7 @@ export async function POST(request: Request) {
       decision: normalizeDecision(body.decision),
       reason: body.reason || "Reviewed from the attendance queue.",
       approved_ot_hours: Number(body.approved_ot_hours || 0),
+      ...(body.hours_request_id != null ? { hours_request_id: body.hours_request_id } : {}),
     }),
     cache: "no-store",
   });

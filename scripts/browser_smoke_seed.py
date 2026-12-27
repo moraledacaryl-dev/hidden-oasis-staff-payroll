@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
 
 from api.main import SESSION_TTL_SECONDS, sign_payload
 from api.staff_self_service import ensure_schema as ensure_staff_self_service_schema
+from api.staff_hours_requests import ensure_schema as ensure_staff_hours_schema
 from api.cash_advance_service import ensure_schema as ensure_cash_advance_schema
 from core.integration_outbox import ensure_integration_schema
 from core.db import get_conn, init_db, now_iso
@@ -45,6 +46,7 @@ def main() -> int:
     try:
         init_db(conn)
         ensure_staff_self_service_schema(conn)
+        ensure_staff_hours_schema(conn)
         ensure_cash_advance_schema(conn)
         ensure_integration_schema(conn)
         created_at = now_iso()
@@ -108,6 +110,9 @@ def main() -> int:
         week_start = today - timedelta(days=today.weekday())
         monday = week_start.isoformat()
         tuesday = (week_start + timedelta(days=1)).isoformat()
+        conn.execute("""INSERT INTO staff_hours_requests(employee_id,work_date,kind,requested_minutes,reason,submitted_by_user_id,submitted_at)
+          VALUES(?,?,'Overtime',120,'Synthetic overtime requested after guest-service work. Review actual hours separately.',?,?)""",
+          (staff_employee_id,monday,user_ids["staff"],created_at))
         conn.executemany(
             """
             INSERT INTO scheduled_shifts(

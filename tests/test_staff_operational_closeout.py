@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
@@ -36,13 +37,17 @@ class StaffCloseoutTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db = Path(tmp.name) / "staff.sqlite"
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("CREATE TABLE sample (value INTEGER)")
             conn.execute("INSERT INTO sample VALUES(1)")
+            # Compare the persistent DB after a deterministic fixture checkpoint,
+            # not an implicit WAL flush during unrelated garbage collection.
+            conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
 
     def run_report(self, *, audit=None, parity=None, health=None, expected_sha=None):
-        with sqlite3.connect(self.db.resolve().as_uri() + "?mode=ro", uri=True) as conn:
+        with closing(sqlite3.connect(self.db.resolve().as_uri() + "?mode=ro", uri=True)) as conn, conn:
             with patch("scripts.certify_staff_operational_closeout.certify", side_effect=audit or (lambda *_a, **_k: financial())), \
                  patch("scripts.certify_staff_operational_closeout.verify_review_queue", side_effect=parity or (lambda *_a, **_k: repayment())):
                 return closeout(conn, live_health=health, expected_sha=expected_sha)
@@ -95,7 +100,7 @@ class StaffCloseoutTests(unittest.TestCase):
         def financial_audit(conn, **_kwargs):
             seen.append(conn.execute("SELECT value FROM sample").fetchone()[0])
             # WAL allows an independent writer without altering this audit's snapshot.
-            with sqlite3.connect(self.db) as writer:
+            with closing(sqlite3.connect(self.db)) as writer, writer:
                 writer.execute("UPDATE sample SET value=2")
             return financial()
 
@@ -105,7 +110,7 @@ class StaffCloseoutTests(unittest.TestCase):
 
         self.run_report(audit=financial_audit, parity=repayment_audit)
         self.assertEqual(seen, [1, 1])
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn:
             self.assertEqual(conn.execute("SELECT value FROM sample").fetchone()[0], 2)
 
     def test_database_writes_are_rejected_and_reported_as_blocker(self) -> None:
