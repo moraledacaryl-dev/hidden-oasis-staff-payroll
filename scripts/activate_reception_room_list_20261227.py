@@ -54,7 +54,7 @@ OWNER_FLAG = "RECEPTION_ACCOUNTING_BOOKING_MIRROR_OWNER_ENABLED"
 OPS_PROPERTY = "RECEPTION_ACCOUNTING_BOOKING_MIRROR_PROPERTY_ID"
 OWNER_ID = "RECEPTION_ACCOUNTING_BOOKING_MIRROR_OWNER_USER_ID"
 OPS_URL = "RECEPTION_ACCOUNTING_BOOKING_MIRROR_LIST_URL"
-OWNER_EMAIL = "moraledacaryl@gmail.com"
+OWNER_EMAIL_SHA256 = "1be0d9e5b8c025f2948a150dda8314b7fa6e951962d4df128913d3706ec12c5e"
 OFF = {"", "false", "0", "no", "off"}
 SOURCE_ROUTES = [
     ("pos", "http://127.0.0.1:8100/api/kitchen/operations-summary", "https://pos.hiddenoasis.app/api/kitchen/operations-summary", "X-POS-Reception-Key", "pos"),
@@ -302,9 +302,11 @@ KEY_PAIRS = {
 
 
 def owner_account(opsdb):
-    rows = pg(opsdb, """SELECT COALESCE(json_agg(json_build_object(
-        'id', id, 'eligible', is_active AND role='owner' AND length(trim(password_hash))>0
-    )), '[]'::json) FROM users WHERE lower(trim(email))='""" + OWNER_EMAIL + "'")
+    candidates = pg(opsdb, """SELECT COALESCE(json_agg(json_build_object(
+        'id', id, 'email', lower(trim(email)),
+        'eligible', is_active AND role='owner' AND length(trim(password_hash))>0
+    )), '[]'::json) FROM users WHERE email IS NOT NULL""")
+    rows = [row for row in candidates if hashlib.sha256(row["email"].encode()).hexdigest() == OWNER_EMAIL_SHA256]
     need(len(rows) == 1 and rows[0]["eligible"] is True, "EXACT_OWNER_ACCOUNT_UNVERIFIED")
     uid = rows[0]["id"]
     need(type(uid) is int and 0 < uid < 2**31, "EXACT_OWNER_ACCOUNT_UNVERIFIED")
@@ -452,7 +454,7 @@ def rollback(touched, originals, proposals, backup, journal, links, opsdb, keys)
     print("RECEPTION_ROOM_LIST_ROLLBACK=" + ("VERIFIED" if ok else "NEEDS_MANUAL_RECOVERY"), flush=True)
 
 OPS_VALIDATE = r"""
-import json,os
+import hashlib,json,os
 from sqlalchemy import select,text
 from app.database import SessionLocal
 from app import models
@@ -501,7 +503,7 @@ with SessionLocal() as db:
                 raise RuntimeError("PROJECTION_VALIDATION_FAILED")
         owner=db.get(models.User,owner_id) if expected else None
         if expected and not (owner and owner.is_active and owner.role=="owner" and
-                             owner.email.strip().lower()=="moraledacaryl@gmail.com" and
+                             hashlib.sha256((owner.email or "").strip().lower().encode()).hexdigest()==os.environ["RECEPTION_VALIDATION_OWNER_FINGERPRINT"] and
                              not owner.must_change_password and known(reception(user=owner,db=db).get("booking_mirror_list"))):
             raise RuntimeError("EXACT_OWNER_PROJECTION_FAILED")
         others=db.scalars(select(models.User.id).where(~models.User.id.in_(named | {owner_id}))).all()
@@ -515,7 +517,8 @@ print("EXACT_PROJECTION_VALIDATION_PASS")
 def validate_ops(env, expected):
     # Child env values never emitted and never supplied in command-line arguments.
     need((OPS_BACKEND/".venv/bin/python").is_file(),"OPS_VENV_MISSING")
-    result=command(str(OPS_BACKEND/".venv/bin/python"),"-B","-E","-c",OPS_VALIDATE,env={**env, "RECEPTION_VALIDATION_EXPECTED_ROWS": str(expected)},cwd=str(OPS_BACKEND),timeout=90)
+    result=command(str(OPS_BACKEND/".venv/bin/python"),"-B","-E","-c",OPS_VALIDATE,env={**env, "RECEPTION_VALIDATION_EXPECTED_ROWS": str(expected),
+                           "RECEPTION_VALIDATION_OWNER_FINGERPRINT": OWNER_EMAIL_SHA256},cwd=str(OPS_BACKEND),timeout=90)
     need(result=="EXACT_PROJECTION_VALIDATION_PASS","PROJECTION_VALIDATION_FAILED")
 
 
