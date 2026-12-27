@@ -1,0 +1,12 @@
+{
+  "target": "accounting-reception-booking-link-production",
+  "release_sha": "3105e7affa13779bd02200b24e73ee11228d67a6",
+  "reviewed_candidate": "7147d7ee23712a9c0e6241aa060fbf753f054acb",
+  "previous_accounting_sha": "72166dccd3c5f24d29e379d45ad1c27beae816e3",
+  "schema_revision": "0020_breakfast_preselection",
+  "owner_approved_release": true,
+  "feature_activation_authorized": false,
+  "financial_data_changes_authorized": false,
+  "staff_account_changes_authorized": false,
+  "configuration_changes_authorized": false
+}
