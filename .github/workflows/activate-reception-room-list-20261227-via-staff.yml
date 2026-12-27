@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
     paths:
-      - '.github/deploy-requests/activate-reception-room-list-20261227.json'
+      - '.github/deploy-requests/activate-reception-room-list-retry-20261227.json'
 permissions:
   contents: read
   actions: read
@@ -25,7 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           repo=moraledacaryl-dev/hidden-oasis-staff-payroll
-          request=.github/deploy-requests/activate-reception-room-list-20261227.json
+          request=.github/deploy-requests/activate-reception-room-list-retry-20261227.json
           workflow=.github/workflows/activate-reception-room-list-20261227-via-staff.yml
           test "$(git diff --name-only "$BEFORE_SHA" "$RUN_SHA")" = "$request"
           git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" | grep -Fx "$request" >/dev/null
@@ -39,6 +39,10 @@ jobs:
           stage_sha=$(jq -r .operations_stage_sha "$request")
           gh api "repos/$repo/actions/runs/$stage_run" | jq -e --arg sha "$stage_sha" '.head_sha==$sha and .path==".github/workflows/deploy-operations-room-mirror-list-stage-rechecked-20261227-via-staff.yml" and .event=="push" and .head_branch=="main" and .status=="completed" and .conclusion=="success"' >/dev/null
           git merge-base --is-ancestor "$stage_sha" "$BEFORE_SHA"
+          preflight_run=$(jq -er '.activation_preflight_run_id|numbers' "$request")
+          preflight_sha=$(jq -er '.activation_preflight_sha|select(test("^[a-f0-9]{40}$"))' "$request")
+          gh api "repos/$repo/actions/runs/$preflight_run" | jq -e --arg sha "$preflight_sha" '.head_sha==$sha and .path==".github/workflows/read-only-reception-room-activation-preflight-20261227.yml" and .event=="push" and .head_branch=="main" and .status=="completed" and .conclusion=="success"' >/dev/null
+          git merge-base --is-ancestor "$preflight_sha" "$BEFORE_SHA"
           python -m py_compile scripts/activate_reception_room_list_20261227.py
           echo 'RECEPTION_ROOM_LIST_ACTIVATION_EXACT_STAGE_GATES_PASSED=true'
   activate:
