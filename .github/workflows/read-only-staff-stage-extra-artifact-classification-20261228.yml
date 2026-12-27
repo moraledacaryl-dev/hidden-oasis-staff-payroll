@@ -1,0 +1,102 @@
+name: Protected read-only failed Staff stage extra artifact classification
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/read-only-staff-stage-extra-artifact-classification-20261228.yml']
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - name: Whitelist canonical activator phase and error labels only
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 3m
+          script: |
+            set -euo pipefail
+            set +x
+            sudo -n bash -s <<'DIAG'
+            set -euo pipefail
+            set +x
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199 || { echo SHARED_RELEASE_LOCK_BUSY=true; exit 1; }
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198 || { echo OCC_RELEASE_LOCK_BUSY=true; exit 1; }
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197 || { echo SCOPED_RELEASE_LOCK_BUSY=true; exit 1; }
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200 || { echo ACCOUNTING_RELEASE_LOCK_BUSY=true; exit 1; }
+            echo STAFF_RUNTIME_SHA="$(basename "$(readlink -f /opt/hiddenoasis/staff-payroll/current)")"
+            echo STAFF_DEPLOYED_SHA="$(cat /var/lib/hiddenoasis/staff-payroll/deployed-sha)"
+            echo OCC_RUNTIME_SHA="$(basename "$(readlink -f /opt/operations-command-center/current)")"
+            echo ACCOUNTING_RUNTIME_SHA="$(basename "$(readlink -f /opt/accounting-current)")"
+            echo ACCOUNTING_RUNTIME_SOURCE_SHA="$(git -C /opt/accounting-current rev-parse HEAD)"
+            echo POS_RUNTIME_SHA="$(git -C /opt/pos-cloud-online rev-parse HEAD)"
+            echo INVENTORY_RUNTIME_SHA="$(git -C /opt/inventory-procurement-online rev-parse HEAD)"
+            healthy=true
+            for unit in staff-payroll-api staff-payroll-web hiddenoasis-staff-integration-worker operations-backend operations-frontend accounting-backend accounting-frontend pos-backend pos-frontend hiddenoasis-inventory-backend; do
+              if systemctl is-active --quiet "$unit"; then echo SERVICE_HEALTH "$unit" active; else echo SERVICE_HEALTH "$unit" inactive; healthy=false; fi
+            done
+            for pair in 'staff-api http://127.0.0.1:8001/health' 'staff-web http://127.0.0.1:3001/login' 'staff-public https://staff.hiddenoasis.app/login' 'occ-public https://operations.hiddenoasis.app/api/readyz' 'accounting-public https://accounting.hiddenoasis.app/healthz' 'pos-public https://pos.hiddenoasis.app/login' 'inventory-public https://inventory.hiddenoasis.app/api/v1/ready'; do
+              name="${pair%% *}"; url="${pair#* }"
+              if curl -fLsS --max-time 20 -o /dev/null "$url" 2>/dev/null; then echo HTTP_HEALTH "$name" pass; else echo HTTP_HEALTH "$name" fail; healthy=false; fi
+            done
+            echo ALL_FIVE_HEALTH="$healthy"
+            if [[ "$(readlink -f /opt/hiddenoasis/staff-payroll/current)" != /opt/hiddenoasis/staff-payroll/releases/1d62c678c475f104889f809b526a31a4e098ceaa ]]; then
+              echo STAFF_BASELINE_CHANGED_STAGED_INSPECTION_HELD=true; exit 0
+            fi
+            python3 - <<'PYEXTRA'
+            from pathlib import Path
+            import os,re,stat,subprocess,collections,hashlib
+            repo=Path('/root/repos/hidden-oasis-staff-payroll')
+            stage=Path('/opt/hiddenoasis/staff-payroll/releases/09d5fed466f27f7b30b4eabb967d906e5f23b7a5')
+            assert stage.is_dir() and not stage.is_symlink() and stage.resolve()==stage
+            assert subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD']).decode().strip()=='09d5fed466f27f7b30b4eabb967d906e5f23b7a5'
+            tracked={os.fsdecode(x) for x in subprocess.check_output(['git','-C',str(repo),'ls-files','-z']).split(b'\0') if x}
+            def already_allowed(rel):
+                return (rel.startswith(('.venv-api/','apps/web/node_modules/','apps/web/.next/','.pytest_cache/')) or rel in ('apps/web/next-env.d.ts','apps/web/tsconfig.tsbuildinfo') or ('__pycache__' in Path(rel).parts and rel.endswith(('.pyc','.pyo'))))
+            def category(rel):
+                p=Path(rel);low=p.name.lower()
+                if low=='.env' or low.startswith('.env.') or low.endswith(('.sqlite','.sqlite3','.db','.dump','.fernet','.pem','.key','.p12','.pfx')):return 'POSSIBLE_REAL_DATA_OR_SECRET_HELD'
+                if low.endswith('.tsbuildinfo') and p.parts[:2]==('apps','web'):return 'WEB_TYPESCRIPT_INCREMENTAL_GENERATED'
+                if low in ('.eslintcache','.stylelintcache') and p.parts[:2]==('apps','web'):return 'WEB_LINTER_GENERATED_CACHE'
+                if low=='.ds_store':return 'OS_METADATA_GENERATED'
+                if low=='.coverage' or low.startswith('.coverage.'):return 'TEST_COVERAGE_GENERATED'
+                if low in ('coverage.xml','test-results.xml','junit.xml'):return 'POSSIBLE_TEST_REPORT'
+                if p.parts[0] in ('.ruff_cache','.mypy_cache','.cache','.tox','.nox'):return 'POSSIBLE_GENERATED_CACHE'
+                if low.endswith(('.zip','.tar.gz','.csv','.xlsx','.pdf','.bak','.backup','.json','.log','.txt')):return 'POSSIBLE_RECORD_OR_BACKUP_HELD'
+                return 'UNKNOWN_HELD'
+            def digest(p):
+                with p.open('rb') as f:return hashlib.file_digest(f,'sha256').digest()
+            groups=collections.Counter()
+            safe_labels=[]
+            for cur,dirs,files in os.walk(stage,followlinks=False):
+                for name in dirs+files:
+                    q=Path(cur)/name;rel=q.relative_to(stage).as_posix();st=q.lstat()
+                    if stat.S_ISDIR(st.st_mode) or rel in tracked or already_allowed(rel):continue
+                    kind=category(rel);source=repo/rel
+                    ignored=subprocess.run(['git','-C',str(repo),'check-ignore','-q','--',rel],capture_output=True).returncode==0
+                    # Only compare exact known generated artifact bytes against the clean source;
+                    # never open unidentified, possible config or personal data.
+                    same=False
+                    if kind in {'WEB_TYPESCRIPT_INCREMENTAL_GENERATED','WEB_LINTER_GENERATED_CACHE','OS_METADATA_GENERATED','TEST_COVERAGE_GENERATED','POSSIBLE_TEST_REPORT','POSSIBLE_GENERATED_CACHE'} and source.is_file() and not source.is_symlink() and stat.S_ISREG(st.st_mode):
+                        same=source.stat().st_size==st.st_size and digest(source)==digest(q)
+                    groups[(kind,ignored,same)]+=1
+                    if kind in {'WEB_TYPESCRIPT_INCREMENTAL_GENERATED','WEB_LINTER_GENERATED_CACHE','OS_METADATA_GENERATED','TEST_COVERAGE_GENERATED','POSSIBLE_TEST_REPORT','POSSIBLE_GENERATED_CACHE'}:
+                        if re.fullmatch(r'(?:apps/web/)?(?:\.tsbuildinfo|tsconfig\.tsbuildinfo|\.eslintcache|\.stylelintcache|\.DS_Store|\.coverage|coverage\.xml|test-results\.xml|junit\.xml)',rel):
+                            safe_labels.append((kind,rel,ignored,same,st.st_size))
+            print('UNKNOWN_EXTRA_CLASSIFICATION_COUNTS',[(k,n) for k,n in sorted(groups.items())],flush=True)
+            print('EXACT_RECOGNIZED_SAFE_GENERATED_PATH_METADATA',safe_labels,flush=True)
+            print('NO_UNKNOWN_FILE_CONTENT_READ_NO_MUTATION=true',flush=True)
+            
+            PYEXTRA
+            DIAG
