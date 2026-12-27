@@ -1,0 +1,13 @@
+{
+  "target": "reception-private-booking-mirror-list",
+  "property_id": "253718",
+  "operations_sha": "2f68c5a0ea72985c0647f7bb797eed07d43d9af6",
+  "accounting_sha": "47b2b4bf70f10b02684d37f2a74809ff4d8a38a7",
+  "operations_stage_run_id": 52085071866,
+  "operations_stage_sha": "6218fce583445449cc4db9b7eae210379f7131c6",
+  "owner_approved_activation": true,
+  "reuse_existing_booking_evidence_key": true,
+  "existing_four_panels_preserved": true,
+  "financial_data_changes_authorized": false,
+  "staff_account_changes_authorized": false
+}
