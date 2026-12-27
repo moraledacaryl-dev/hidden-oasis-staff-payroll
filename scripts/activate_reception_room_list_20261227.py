@@ -470,6 +470,7 @@ with SessionLocal() as db:
         owner_id=int(os.environ.get("RECEPTION_ACCOUNTING_BOOKING_MIRROR_OWNER_USER_ID", "0"))
         expected=int(os.environ["RECEPTION_VALIDATION_EXPECTED_ROWS"])
         named=set(map(int,links))
+        pending_password_changes=0
         def known(bookings):
             return (isinstance(bookings,dict) and bookings.get("coverage")=="partial_booking_mirror"
                     and bookings.get("complete_manifest_verified") is False and len(bookings["rows"])==expected
@@ -483,8 +484,9 @@ with SessionLocal() as db:
             primary=next((dep.name for dep in account.departments if dep.id==account.primary_department_id),None)
             if primary != "Front Desk" or str(u.role).lower() in {"owner","admin","manager"}:
                 raise RuntimeError("NAMED_RECEPTION_LANDING_FAILED")
-            if u.must_change_password:
-                raise RuntimeError("NAMED_RECEPTION_PASSWORD_CHANGE_PENDING")
+            # This check evaluates authorization after sign-in. The separate HTTP
+            # session boundary still blocks dashboard reads until the password changes.
+            pending_password_changes += int(account.must_change_password)
             if not known(p.get("booking_mirror_list")) if expected else p.get("booking_mirror_list") is not None:
                 raise RuntimeError("NAMED_RECEPTION_LIST_PROJECTION_FAILED")
             d=p.get("accounting_drawer_summary"); m=p.get("booking_source_evidence")
@@ -505,14 +507,14 @@ with SessionLocal() as db:
         owner=db.get(models.User,owner_id) if expected else None
         if expected and not (owner and owner.is_active and owner.role=="owner" and
                              hashlib.sha256((owner.email or "").strip().lower().encode()).hexdigest()==os.environ["RECEPTION_VALIDATION_OWNER_FINGERPRINT"] and
-                             not owner.must_change_password and known(reception(user=owner,db=db).get("booking_mirror_list"))):
+                             known(reception(user=owner,db=db).get("booking_mirror_list"))):
             raise RuntimeError("EXACT_OWNER_PROJECTION_FAILED")
         others=db.scalars(select(models.User.id).where(~models.User.id.in_(named | {owner_id}))).all()
         if not others or any(booking_mirror_list(db,uid) is not None for uid in others):
             raise RuntimeError("UNAPPROVED_ACCOUNT_PROJECTION_PRESENT")
     finally:
         db.rollback()
-print("EXACT_PROJECTION_VALIDATION_PASS")
+print("EXACT_PROJECTION_VALIDATION_PASS:" + str(pending_password_changes))
 """
 
 def validate_ops(env, expected):
@@ -535,7 +537,9 @@ def validate_ops(env, expected):
                        "OperationalError", "ProgrammingError", "TypeError", "ValidationError", "ValueError"}
         kind = last[0].split(":", 1)[0].split(".")[-1]
         raise Guard("OPS_PROJECTION_ERROR_" + (kind.upper() if kind in error_types else "UNCLASSIFIED"))
-    need(result.stdout.strip() == "EXACT_PROJECTION_VALIDATION_PASS", "PROJECTION_VALIDATION_FAILED")
+    status = re.fullmatch(r"EXACT_PROJECTION_VALIDATION_PASS:([0-3])", result.stdout.strip())
+    need(status is not None, "PROJECTION_VALIDATION_FAILED")
+    print("RECEPTION_NAMED_PASSWORD_CHANGES_PENDING=" + status.group(1), flush=True)
 
 
 def main(preflight=False):

@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/read-only-reception-room-activation-preflight-20261227.yml'
+      - 'scripts/activate_reception_room_list_20261227.py'
 permissions:
   contents: read
 concurrency:
