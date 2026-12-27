@@ -1,0 +1,87 @@
+name: Protected Reception Rooms and Guests private activation
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/activate-reception-room-list-20261227.json'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - name: Verify exact request and preceding protected code stages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          repo=moraledacaryl-dev/hidden-oasis-staff-payroll
+          request=.github/deploy-requests/activate-reception-room-list-20261227.json
+          workflow=.github/workflows/activate-reception-room-list-20261227-via-staff.yml
+          test "$(git diff --name-only "$BEFORE_SHA" "$RUN_SHA")" = "$request"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" | grep -Fx "$request" >/dev/null
+          git show "$BEFORE_SHA:$workflow" >/dev/null
+          git show "$BEFORE_SHA:scripts/activate_reception_room_list_20261227.py" >/dev/null
+          jq -e '.target=="reception-private-booking-mirror-list" and .property_id=="253718" and .operations_sha=="2f68c5a0ea72985c0647f7bb797eed07d43d9af6" and .accounting_sha=="47b2b4bf70f10b02684d37f2a74809ff4d8a38a7" and .owner_approved_activation==true and .reuse_existing_booking_evidence_key==true and .existing_four_panels_preserved==true and .financial_data_changes_authorized==false and .staff_account_changes_authorized==false and (.operations_stage_run_id|type=="number") and (.operations_stage_sha|test("^[a-f0-9]{40}$"))' "$request" >/dev/null
+          test "$(gh api repos/moraledacaryl-dev/operations-command-center/commits/main --jq .sha)" = "$(jq -r .operations_sha "$request")"
+          test "$(gh api repos/moraledacaryl-dev/accounting-program-online/commits/main --jq .sha)" = "$(jq -r .accounting_sha "$request")"
+          gh api "repos/$repo/actions/runs/52076403575" | jq -e '.head_sha=="d60fc5518f753aad72bd574e363b0971f9329efc" and .name=="Protected Accounting room mirror list same-schema stage config-aware" and .status=="completed" and .conclusion=="success"' >/dev/null
+          stage_run=$(jq -r .operations_stage_run_id "$request")
+          stage_sha=$(jq -r .operations_stage_sha "$request")
+          gh api "repos/$repo/actions/runs/$stage_run" | jq -e --arg sha "$stage_sha" '.head_sha==$sha and .path==".github/workflows/deploy-operations-room-mirror-list-stage-rechecked-20261227-via-staff.yml" and .event=="push" and .head_branch=="main" and .status=="completed" and .conclusion=="success"' >/dev/null
+          git merge-base --is-ancestor "$stage_sha" "$BEFORE_SHA"
+          python -m py_compile scripts/activate_reception_room_list_20261227.py
+          echo 'RECEPTION_ROOM_LIST_ACTIVATION_EXACT_STAGE_GATES_PASSED=true'
+  activate:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Prepare the reviewed server-only script
+        id: bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          delimiter=$(cat /proc/sys/kernel/random/uuid)
+          {
+            printf 'script<<%s\n' "$delimiter"
+            cat <<'SERVER'
+          set -euo pipefail
+          set +x
+          umask 077
+          helper="$(mktemp /tmp/reception-room-list-activation.XXXXXXXX.py)"
+          trap 'rm -f "$helper"' EXIT
+          cat > "$helper" <<'REVIEWED_RECEPTION_ROOM_LIST'
+          SERVER
+            cat scripts/activate_reception_room_list_20261227.py
+            cat <<'SERVER'
+          REVIEWED_RECEPTION_ROOM_LIST
+          chmod 0600 "$helper"
+          if [[ "$(id -u)" == 0 ]]; then
+            flock -n /run/hiddenoasis-connected-workflows.release.lock /usr/bin/python3 "$helper"
+          else
+            sudo -n flock -n /run/hiddenoasis-connected-workflows.release.lock /usr/bin/python3 "$helper"
+          fi
+          SERVER
+            printf '%s\n' "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+      - name: Verify and activate private Accounting first, then scoped Operations
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 18m
+          script: ${{ steps.bundle.outputs.script }}

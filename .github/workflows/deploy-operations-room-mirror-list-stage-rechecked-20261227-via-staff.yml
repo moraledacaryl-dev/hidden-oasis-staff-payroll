@@ -1,10 +1,10 @@
-name: Protected Operations room mirror list same-schema stage guarded retry
+name: Protected Operations room mirror list same-schema stage POS-auth guarded retry
 # Inert until an explicit separately reviewed exact release request is added.
 on:
   push:
     branches: [main]
     paths:
-      - '.github/deploy-requests/operations-room-mirror-list-stage-rechecked-20261227.json'
+      - '.github/deploy-requests/operations-room-mirror-list-stage-pos-guard-20261227.json'
 permissions:
   contents: read
 concurrency:
@@ -25,7 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           repo=moraledacaryl-dev/operations-command-center
-          request=.github/deploy-requests/operations-room-mirror-list-stage-rechecked-20261227.json
+          request=.github/deploy-requests/operations-room-mirror-list-stage-pos-guard-20261227.json
           workflow=.github/workflows/deploy-operations-room-mirror-list-stage-rechecked-20261227-via-staff.yml
           test "$(git diff --name-only "$BEFORE_SHA" "$RUN_SHA")" = "$request"
           git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" | grep -Fx "$request" >/dev/null
@@ -53,6 +53,7 @@ jobs:
           verify 2f68c5a0ea72985c0647f7bb797eed07d43d9af6 push 'Verify' 'Security Audit'
           gh api "repos/moraledacaryl-dev/hidden-oasis-staff-payroll/actions/runs/52076403575" | jq -e '.head_sha=="d60fc5518f753aad72bd574e363b0971f9329efc" and .name=="Protected Accounting room mirror list same-schema stage config-aware" and .status=="completed" and .conclusion=="success"' >/dev/null
           gh api "repos/moraledacaryl-dev/hidden-oasis-staff-payroll/actions/runs/52080240320" | jq -e '.head_sha=="3262881a5bd76fb9bad55880f4d178a5ff540123" and .name=="Protected read-only Operations room stage preflight" and .status=="completed" and .conclusion=="success"' >/dev/null
+          gh api "repos/moraledacaryl-dev/hidden-oasis-staff-payroll/actions/runs/52082615259" | jq -e '.head_sha=="6c9dae618dfacd37356afb76a1a152457dd6acd0" and .status=="completed" and .conclusion=="failure"' >/dev/null
   deploy:
     needs: certify
     runs-on: ubuntu-24.04
@@ -175,7 +176,32 @@ jobs:
                 test "$(forwarded_status "http://127.0.0.1:8000/api/integrations/reception/$endpoint")" = 404 || { echo "RUNTIME_GUARD_CHECK_FAILED_175"; return 1; }
               done
               test "$(http_status http://127.0.0.1:8100/api/kitchen/operations-summary)" = 401 || { echo "RUNTIME_GUARD_CHECK_FAILED_177"; return 1; }
-              test "$(http_status http://127.0.0.1:8100/api/kitchen/operations-breakfast-plans)" = 503 || { echo "RUNTIME_GUARD_CHECK_FAILED_178"; return 1; }
+              test "$(http_status http://127.0.0.1:8100/api/kitchen/operations-breakfast-plans)" = 401 || { echo 'POS_BREAKFAST_AUTH_DENIAL_FAILED'; return 1; }
+              if ! /usr/bin/python3 - <<'POS_HELD'
+            import json
+            import subprocess
+            from pathlib import Path
+            from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+            class NoRedirect(HTTPRedirectHandler):
+                def redirect_request(self, *args, **kwargs):
+                    return None
+
+            try:
+                pid = int(subprocess.check_output(["systemctl", "show", "pos-backend.service", "--property=MainPID", "--value"]))
+                assert pid > 0
+                runtime = dict(entry.split(b"=", 1) for entry in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in entry)
+                request = Request("http://127.0.0.1:8100/api/kitchen/operations-breakfast-plans",
+                                  headers={"X-POS-Reception-Key": runtime[b"POS_RECEPTION_SUMMARY_KEY"].decode("ascii")})
+                with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=8) as response:
+                    data = json.loads(response.read(8192))
+                    assert response.status == 200 and "no-store" in response.headers.get("Cache-Control", "")
+                assert len(data["days"]) == 2 and all(row["state"] == "disabled" for row in data["days"])
+            except Exception:
+                raise SystemExit(1) from None
+            POS_HELD
+              then echo 'POS_BREAKFAST_AUTHORIZED_DISABLED_GUARD_FAILED'; return 1; fi
+              echo 'POS_BREAKFAST_DENIAL_AND_DISABLED_STATE_VERIFIED=true'
               test "$(http_status http://127.0.0.1:8001/api/v1/integrations/reception/staffing)" = 401 || { echo "RUNTIME_GUARD_CHECK_FAILED_179"; return 1; }
             }
             runtime_guard() {
