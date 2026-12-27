@@ -1,0 +1,15 @@
+{
+  "target": "operations-room-mirror-list-stage-production",
+  "release_sha": "2f68c5a0ea72985c0647f7bb797eed07d43d9af6",
+  "reviewed_candidate": "49f7584f58290a297b07ce5b83b163861cb76817",
+  "release_tree": "945970e10824c69bfe1bb26aeff6ac0dd4fe8b07",
+  "previous_operations_sha": "c2dbb254221afb97e074e7ba5a483040aec9cb43",
+  "owner_approved_release": true,
+  "feature_activation_authorized": false,
+  "financial_data_changes_authorized": false,
+  "staff_account_changes_authorized": false,
+  "configuration_changes_authorized": false,
+  "schema_revision": "0024_reception_cash_observation",
+  "previous_schema_revision": "0024_reception_cash_observation",
+  "same_schema_only": true
+}
