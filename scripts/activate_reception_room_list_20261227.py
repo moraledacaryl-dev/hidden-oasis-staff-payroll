@@ -5,7 +5,6 @@ import fcntl
 import json
 import os
 import re
-import secrets
 import signal
 import sqlite3
 import stat
@@ -526,7 +525,10 @@ def main():
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGINT, interrupt)
     need(os.geteuid() == 0, "SERVER_ROOT_REQUIRED")
-    opsdb, staffdb = db_scope(actual_env(UNITS["operations"][0]), actual_env(UNITS["staff"][0]))
+    ops_env, staff_env = (actual_env(UNITS[app][0]) for app in ("operations", "staff"))
+    need(ops_env.get("ENVIRONMENT", "").lower() == "production" and
+         staff_env.get("STAFF_PAYROLL_ENV", "").lower() == "production", "PRODUCTION_SCOPE_UNVERIFIED")
+    opsdb, staffdb = db_scope(ops_env, staff_env)
     links = approved_scope(opsdb, staffdb)
     owner = owner_account(opsdb)
     need(str(owner) not in links, "OWNER_AND_NAMED_SCOPE_OVERLAP")
@@ -581,59 +583,14 @@ def main():
         for app, sha in PINS.items():
             print("RECEPTION_ROOM_LIST_VERSION=" + app + ":" + sha, flush=True)
     except BaseException:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         rollback(touched, originals, proposals, backup, journal, links, opsdb, keys)
         raise
 
 
 def interrupt(signum, frame):
     raise Guard("ACTIVATION_INTERRUPTED")
-
-def main():
-    need(os.geteuid()==0,"ROOT_REQUIRED")
-    # SIGTERM/INT during activation trigger private backup rollback.
-    signal.signal(signal.SIGTERM,interrupt); signal.signal(signal.SIGINT,interrupt)
-    health()
-    envs={app:actual_env(unit) for app,(unit,_) in UNITS.items()}
-    need(envs["operations"].get("ENVIRONMENT","").lower()=="production" and envs["staff"].get("STAFF_PAYROLL_ENV","").lower()=="production","PRODUCTION_FLAG_MISSING")
-    opsdb,staffdb=db_scope(envs["operations"],envs["staff"])
-    links=approved_scope(opsdb,staffdb); drawer=accounting_scope()
-    keys={name:secrets.token_urlsafe(48) for name in ("pos","staff","drawer","mirror")}
-    all_existing={value for app in envs.values() for value in app.values()}
-    need(len(set(keys.values()))==4 and not (set(keys.values())&all_existing),"SERVICE_KEY_COLLISION")
-    config=planned(links,drawer,keys)
-    originals=prepare_for_activation(envs,config)
-    source_check(True,keys)
-    backup,state=store_backups(originals)
-    touched=[]
-    try:
-        write_state(backup,state,"activating_sources")
-        for app in ("pos","staff","accounting"):
-            touched.append(app)
-            append_config(app,originals[app],config[app])
-            restart(app)
-            runtime_config(app,config[app])
-        health()
-        source_check(False,keys)
-        need(approved_scope(opsdb,staffdb)==links and accounting_scope()==drawer,"SOURCE_SCOPE_CHANGED")
-        # Use exact candidate receiver settings only in the validation subprocess.
-        child={**envs["operations"],**config["operations"],"PYTHONDONTWRITEBYTECODE":"1"}
-        validate_ops(child)
-        need(approved_scope(opsdb,staffdb)==links and accounting_scope()==drawer,"PRE_ACTIVATION_SCOPE_CHANGED")
-        write_state(backup,state,"activating_operations")
-        touched.append("operations")
-        append_config("operations",originals["operations"],config["operations"])
-        restart("operations")
-        actual=runtime_config("operations",config["operations"])
-        validate_ops({**actual,"PYTHONDONTWRITEBYTECODE":"1"})
-        health(); source_check(False,keys)
-        need(approved_scope(opsdb,staffdb)==links and accounting_scope()==drawer,"POST_ACTIVATION_SCOPE_CHANGED")
-        write_state(backup,state,"activated_and_verified")
-        print("RECEPTION_READONLY_ACTIVATION_PASS=FOUR_PANEL_SOURCES_AND_EXACT_THREE_NAMED_USERS",flush=True)
-    except BaseException:
-        # Never let ordinary timeout signals interrupt restoration again.
-        signal.signal(signal.SIGTERM,signal.SIG_IGN); signal.signal(signal.SIGINT,signal.SIG_IGN)
-        restore(backup,state,touched,originals,config)
-        raise Guard("ACTIVATION_ABORTED") from None
 
 if __name__=="__main__":
     try:
