@@ -1,0 +1,160 @@
+name: Protected read-only five-app genuine backup inventory
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/read-only-five-app-backup-inventory-20261227.yml']
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - name: Inventory backup metadata and archive integrity without exposing records
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 25m
+          script: |
+            set -euo pipefail
+            set +x
+            sudo -n bash -s <<'DIAG'
+            set -euo pipefail
+            set +x
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            set -a
+            source /etc/hiddenoasis/staff-payroll.env
+            set +a
+            repo=/root/repos/hidden-oasis-staff-payroll
+            runtime=/opt/hiddenoasis/staff-payroll
+            test "$(readlink -f "$runtime/current")" = "$runtime/releases/1d62c678c475f104889f809b526a31a4e098ceaa"
+            test "$(cat /var/lib/hiddenoasis/staff-payroll/deployed-sha)" = 1d62c678c475f104889f809b526a31a4e098ceaa
+            test "$(readlink -f /opt/operations-command-center/current)" = /opt/operations-command-center/releases/8c2dc1f8408a5cfa4f64724c47a8caec210125d0
+            test "$(readlink -f /opt/accounting-current)" = /opt/accounting-releases/3105e7affa13779bd02200b24e73ee11228d67a6
+            test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = d68cc26b9648131562afd5a746b198164e8f4d5f
+            test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa
+            for unit in staff-payroll-api staff-payroll-web hiddenoasis-staff-integration-worker operations-backend operations-frontend accounting-backend accounting-frontend pos-backend pos-frontend hiddenoasis-inventory-backend; do systemctl is-active --quiet "$unit"; done
+            for url in http://127.0.0.1:8001/health http://127.0.0.1:3001/login https://staff.hiddenoasis.app/login https://operations.hiddenoasis.app/api/readyz https://accounting.hiddenoasis.app/healthz https://pos.hiddenoasis.app/login https://inventory.hiddenoasis.app/api/v1/ready; do curl -fLsS --max-time 20 -o /dev/null "$url"; done
+            echo FIVE_OLD_RUNTIME_PINS_AND_HEALTH_CONFIRMED=true
+            python3 - <<'PYBACKUP'
+            from pathlib import Path
+            import os,stat,subprocess,datetime,collections,hashlib,zipfile,tarfile,re
+            utc=datetime.timezone.utc
+            now=datetime.datetime.now(utc)
+            def stamp(t):return datetime.datetime.fromtimestamp(t,utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+            roots={
+            'STAFF':Path(os.environ['STAFF_PAYROLL_BACKUP_DIR']),
+            'STAFF_OTHER_RECOVERY':Path('/var/backups/hidden-oasis-staff-payroll'),
+            'ACCOUNTING':Path('/var/backups/hiddenoasis/accounting'),
+            'POS':Path('/var/backups/hiddenoasis/pos'),
+            'INVENTORY':Path('/var/backups/hiddenoasis/inventory'),
+            'OPERATIONS':Path('/root/backups/operations-command-center'),
+            'SHARED_CONFIG_RECOVERY':Path('/var/backups/hiddenoasis/stock-request-connection'),
+            }
+            assert str(roots['STAFF']).startswith('/var/backups/hidden-oasis-staff-payroll/runtime')
+            seen=set()
+            def category(p):
+                name=p.name.lower()
+                if name.endswith('.fernet'):
+                    return 'encrypted_database' if '.sqlite.' in name else 'encrypted_recovery_package'
+                if name.endswith(('.dump','.pgdump','.sql','.sql.gz','.sqlite','.sqlite3','.db','.bak')):
+                    return 'database_recovery'
+                if name.endswith(('.env','.ini','.conf','.cfg','.json','.key','.pem')) or 'env-backup' in name:
+                    return 'configuration_recovery_or_metadata'
+                if name.endswith(('.zip','.tar.gz','.tgz','.tar','.gz')):
+                    return 'archive_recovery_package'
+                if name.endswith(('.sha256','.sha256sum','.manifest','.log','.txt')):
+                    return 'recovery_metadata'
+                return 'unknown_retained'
+            def check(p,kind):
+                try:
+                    if kind=='encrypted_database' or kind=='encrypted_recovery_package':
+                        # Envelope check only, never access backup keys or decrypt personal records.
+                        with p.open('rb') as f:prefix=f.read(8)
+                        return 'encrypted_envelope_present_unrestored' if prefix.startswith(b'gAAAA') else 'encrypted_envelope_unverified'
+                    name=p.name.lower()
+                    if name.endswith(('.dump','.pgdump')):
+                        r=subprocess.run(['pg_restore','--list',str(p)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
+                        return 'pg_restore_list_pass' if r.returncode==0 else 'pg_restore_list_failed'
+                    if name.endswith('.zip'):
+                        with zipfile.ZipFile(p) as z:
+                            # Read central directory only, not private member contents.
+                            z.infolist()
+                        return 'zip_index_pass'
+                    if name.endswith(('.tar.gz','.tgz','.gz')):
+                        r=subprocess.run(['gzip','-t',str(p)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=90)
+                        return 'gzip_integrity_pass' if r.returncode==0 else 'gzip_integrity_failed'
+                    if name.endswith('.tar'):
+                        with tarfile.open(p,'r:') as t:
+                            for _ in t:pass
+                        return 'tar_index_pass'
+                    return 'metadata_only_recovery_not_tested'
+                except (OSError,ValueError,zipfile.BadZipFile,tarfile.TarError,subprocess.TimeoutExpired):return 'archive_unverified'
+            def digest(path):
+                h=hashlib.sha256()
+                with path.open('rb') as f:
+                    while b:=f.read(1024*1024):h.update(b)
+                return h.digest()
+            for label,root in roots.items():
+                if not root.is_dir() or root.is_symlink():
+                    print('BACKUP_ROOT_ABSENT_OR_HELD',label,flush=True);continue
+                groups=collections.defaultdict(list);skipped=0
+                for cur,dirs,files in os.walk(root,followlinks=False):
+                    dirs[:]=[d for d in dirs if not (Path(cur)/d).is_symlink()]
+                    for name in files:
+                        p=Path(cur)/name
+                        try:
+                            st=p.lstat()
+                            if not stat.S_ISREG(st.st_mode):skipped+=1;continue
+                            ident=(st.st_dev,st.st_ino)
+                            if ident in seen:continue
+                            seen.add(ident)
+                            groups[category(p)].append((p,st))
+                        except (FileNotFoundError,PermissionError):skipped+=1
+                total_bytes=sum(st.st_blocks*512 for group in groups.values() for _,st in group)
+                print('BACKUP_APP_TOTAL',label,'files',sum(map(len,groups.values())),'allocated_bytes',total_bytes,'nonregular_or_unreadable',skipped,flush=True)
+                for kind,files in sorted(groups.items()):
+                    statuses=collections.Counter()
+                    bysize=collections.defaultdict(list)
+                    for p,st in files:
+                        if st.st_size==0:statuses['zero_length_held']+=1;continue
+                        # No config file contents, credentials, or metadata hashes are read.
+                        if kind in {'configuration_recovery_or_metadata','recovery_metadata','unknown_retained'}:
+                            statuses['metadata_only_retained']+=1;continue
+                        statuses[check(p,kind)]+=1
+                        bysize[st.st_size].append((p,st))
+                    # Exact byte duplicates in archives are *review only*; never deduce that
+                    # a matching size alone proves a duplicate or delete a recovery point.
+                    dup=0;dupbytes=0;hash_unverified=0
+                    for same in bysize.values():
+                        if len(same)<2:continue
+                        hashes=collections.defaultdict(list)
+                        for p,st in same:
+                            try:hashes[digest(p)].append(st)
+                            except OSError:hash_unverified+=1
+                        for entries in hashes.values():
+                            if len(entries)>1:dup+=len(entries)-1;dupbytes+=sum(s.st_blocks*512 for s in entries[1:])
+                    latest=max(st.st_mtime for _,st in files);oldest=min(st.st_mtime for _,st in files)
+                    print('BACKUP_TYPE',label,kind,'count',len(files),'allocated_bytes',sum(st.st_blocks*512 for _,st in files),'oldest',stamp(oldest),'latest',stamp(latest),'latest_age_hours',round((now-datetime.datetime.fromtimestamp(latest,utc)).total_seconds()/3600,1),'validation',dict(statuses),'exact_duplicate_copies_review_only',dup,'duplicate_allocated_bytes_review_only',dupbytes,'duplicate_hash_unverified',hash_unverified,flush=True)
+            for unit in ('hiddenoasis-staff-backup.timer','staff-payroll-backup.timer','accounting-backup.timer','pos-backup.timer','hiddenoasis-inventory-backup.timer','operations-backup.timer','operations-command-center-backup.timer'):
+                q=subprocess.run(['systemctl','show',unit,'--property=LoadState,ActiveState,LastTriggerUSec,NextElapseUSecRealtime'],capture_output=True,text=True)
+                vals=dict(l.split('=',1) for l in q.stdout.splitlines() if '=' in l)
+                if vals.get('LoadState')=='loaded':
+                    print('BACKUP_TIMER',unit,'active',vals.get('ActiveState'),'last',vals.get('LastTriggerUSec'),'next',vals.get('NextElapseUSecRealtime'),flush=True)
+            print('ALL_GENUINE_BACKUPS_RETAINED_NO_RESTORE_OR_DELETION=true',flush=True)
+            
+            PYBACKUP
+            DIAG
