@@ -1,0 +1,78 @@
+name: Protected read-only external Accounting browser flag baseline
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/read-only-accounting-live-browser-flag-baseline-20261228.yml']
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - name: Whitelist canonical activator phase and error labels only
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 3m
+          script: |
+            set -euo pipefail
+            set +x
+            sudo -n bash -s <<'DIAG'
+            set -euo pipefail
+            set +x
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199 || { echo SHARED_RELEASE_LOCK_BUSY=true; exit 1; }
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198 || { echo OCC_RELEASE_LOCK_BUSY=true; exit 1; }
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197 || { echo SCOPED_RELEASE_LOCK_BUSY=true; exit 1; }
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200 || { echo ACCOUNTING_RELEASE_LOCK_BUSY=true; exit 1; }
+            echo STAFF_RUNTIME_SHA="$(basename "$(readlink -f /opt/hiddenoasis/staff-payroll/current)")"
+            echo STAFF_DEPLOYED_SHA="$(cat /var/lib/hiddenoasis/staff-payroll/deployed-sha)"
+            echo OCC_RUNTIME_SHA="$(basename "$(readlink -f /opt/operations-command-center/current)")"
+            echo ACCOUNTING_RUNTIME_SHA="$(basename "$(readlink -f /opt/accounting-current)")"
+            echo ACCOUNTING_RUNTIME_SOURCE_SHA="$(git -C /opt/accounting-current rev-parse HEAD)"
+            echo POS_RUNTIME_SHA="$(git -C /opt/pos-cloud-online rev-parse HEAD)"
+            echo INVENTORY_RUNTIME_SHA="$(git -C /opt/inventory-procurement-online rev-parse HEAD)"
+            healthy=true
+            for unit in staff-payroll-api staff-payroll-web hiddenoasis-staff-integration-worker operations-backend operations-frontend accounting-backend accounting-frontend pos-backend pos-frontend hiddenoasis-inventory-backend; do
+              if systemctl is-active --quiet "$unit"; then echo SERVICE_HEALTH "$unit" active; else echo SERVICE_HEALTH "$unit" inactive; healthy=false; fi
+            done
+            for pair in 'staff-api http://127.0.0.1:8001/health' 'staff-web http://127.0.0.1:3001/login' 'staff-public https://staff.hiddenoasis.app/login' 'occ-public https://operations.hiddenoasis.app/api/readyz' 'accounting-public https://accounting.hiddenoasis.app/healthz' 'pos-public https://pos.hiddenoasis.app/login' 'inventory-public https://inventory.hiddenoasis.app/api/v1/ready'; do
+              name="${pair%% *}"; url="${pair#* }"
+              if curl -fLsS --max-time 20 -o /dev/null "$url" 2>/dev/null; then echo HTTP_HEALTH "$name" pass; else echo HTTP_HEALTH "$name" fail; healthy=false; fi
+            done
+            echo ALL_FIVE_HEALTH="$healthy"
+            python3 - <<'PYFLAGS'
+            import subprocess,re,json
+            from pathlib import Path
+            assert Path('/opt/accounting-current').resolve().name=='00af5334eb2e0bd4b5665a04b0ea98362599f74e'
+            def environment(unit):
+                pid=int(subprocess.check_output(['systemctl','show',unit,'--property=MainPID','--value'],text=True).strip())
+                assert pid>0
+                return dict(part.split(b'=',1) for part in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in part)
+            a=environment('accounting-backend.service')
+            o=environment('operations-backend.service')
+            off={b'',b'false',b'0',b'no',b'off'}
+            existing={b'ACCOUNTING_RECEPTION_DRAWER_SUMMARY_ENABLED',b'ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_ENABLED',b'ACCOUNTING_RECEPTION_BOOKING_MIRROR_LIST_ENABLED',b'ACCOUNTING_RECEPTION_FOLIO_DETAILS_ENABLED'}
+            print('PREVIOUS_FOUR_ACCOUNTING_READ_FLAGS_ACTIVE',all(a.get(k,b'')==b'true' for k in existing),flush=True)
+            browser=a.get(b'ACCOUNTING_RECEPTION_BROWSER_ENABLED',b'')
+            raw=a.get(b'ACCOUNTING_RECEPTION_BROWSER_USER_IDS',b'').split(b',')
+            ids=[i.strip() for i in raw if i.strip()]
+            valid=all(re.fullmatch(b'[1-9][0-9]{0,9}',i) for i in ids)
+            print('ACCOUNTING_BROWSER_ENABLED',browser==b'true','VALID_BOOLEAN',browser==b'true' or browser.strip().lower() in off,'UNIQUE_NAMED_ID_COUNT',len(set(ids)),'ALL_ID_SYNTAX_VALID',valid and len(ids)==len(set(ids)),flush=True)
+            print('ACCOUNTING_BREAKFAST_PRESELECTION_HELD',a.get(b'ACCOUNTING_BREAKFAST_PRESELECTION_ENABLED',b'').strip().lower() in off,flush=True)
+            print('UNKNOWN_ACTIVE_RECEPTION_FLAG_COUNT',sum(k.startswith(b'ACCOUNTING_RECEPTION_') and k.endswith(b'_ENABLED') and k not in existing|{b'ACCOUNTING_RECEPTION_BROWSER_ENABLED'} and v.strip().lower() not in off for k,v in a.items()),flush=True)
+            print('OCC_PHYSICAL_CASH_CAPTURE_HELD',o.get(b'RECEPTION_PHYSICAL_CASH_CAPTURE_AUTHORITY',b'').strip().lower() in off,flush=True)
+            print('READ_ONLY_NO_IDS_KEYS_OR_DATA_EXPOSED=true',flush=True)
+            
+            PYFLAGS
+            DIAG
