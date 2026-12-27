@@ -463,7 +463,7 @@ from app.services.reception_booking_mirror_list import booking_mirror_list
 from app.user_dto import current_user
 links=verified_employee_scope(os.environ.get("RECEPTION_STAFF_EMPLOYEE_LINKS_JSON",""))
 if not (len(links)==3):
-    raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+    raise RuntimeError("PROJECTION_CROSSWALK_FAILED")
 with SessionLocal() as db:
     db.execute(text("SET TRANSACTION READ ONLY"))
     try:
@@ -477,29 +477,31 @@ with SessionLocal() as db:
         for uid,eid in links.items():
             u=db.get(models.User,int(uid))
             if not (u is not None and canonical_staff_id(db,int(uid))==eid):
-                raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+                raise RuntimeError("PROJECTION_CANONICAL_ID_FAILED")
             p=reception(user=u,db=db)
             account=current_user(db,u)
             primary=next((dep.name for dep in account.departments if dep.id==account.primary_department_id),None)
-            if (primary!="Front Desk" or u.must_change_password or
-                    str(u.role).lower() in {"owner","admin","manager"} or
-                    (not known(p.get("booking_mirror_list")) if expected else p.get("booking_mirror_list") is not None)):
-                raise RuntimeError("NOMINATED_RECEPTION_PROJECTION_OR_LANDING_FAILED")
+            if primary != "Front Desk" or str(u.role).lower() in {"owner","admin","manager"}:
+                raise RuntimeError("NAMED_RECEPTION_LANDING_FAILED")
+            if u.must_change_password:
+                raise RuntimeError("NAMED_RECEPTION_PASSWORD_CHANGE_PENDING")
+            if not known(p.get("booking_mirror_list")) if expected else p.get("booking_mirror_list") is not None:
+                raise RuntimeError("NAMED_RECEPTION_LIST_PROJECTION_FAILED")
             d=p.get("accounting_drawer_summary"); m=p.get("booking_source_evidence")
             k=p.get("pos_summary"); s=p.get("staffing")
             if not (isinstance(d,dict) and d.get("currency")=="PHP" and d.get("reconciliation_status") in {"missing","open","counted","reviewed","discrepancy_flagged","reversed","closed","ambiguous","unavailable"}):
-                raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+                raise RuntimeError("PROJECTION_DRAWER_FAILED")
             if not (isinstance(m,dict) and m.get("coverage")=="partial_mirror_evidence" and m.get("complete_manifest_verified") is False and m.get("latest_linked_successful_mirror_at")):
-                raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+                raise RuntimeError("PROJECTION_BOOKING_EVIDENCE_FAILED")
             if not (isinstance(k,dict) and set(k.get("stations",{}))=={"kitchen","cafe","bar","unclassified"} and k.get("breakfast_drinks",{}).get("state")=="disabled"):
-                raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+                raise RuntimeError("PROJECTION_POS_FAILED")
             if not (isinstance(s,dict) and s.get("schedule",{}).get("state") in {"published","partial","unavailable"} and s.get("attendance",{}).get("physical_presence_verified") is False):
-                raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+                raise RuntimeError("PROJECTION_STAFFING_FAILED")
             b=p.get("bookings",{})
             if not (b.get("property_scope_only") is True and b.get("arrivals") is None and b.get("checkouts") is None):
-                raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+                raise RuntimeError("PROJECTION_LEGACY_COUNTS_FAILED")
             if not (p.get("booking_schedule") is None and p.get("pending_breakfast") is None and p.get("work_session") is None and p.get("physical_cash") is None):
-                raise RuntimeError("PROJECTION_VALIDATION_FAILED")
+                raise RuntimeError("PROJECTION_HELD_FEATURE_FAILED")
         owner=db.get(models.User,owner_id) if expected else None
         if expected and not (owner and owner.is_active and owner.role=="owner" and
                              hashlib.sha256((owner.email or "").strip().lower().encode()).hexdigest()==os.environ["RECEPTION_VALIDATION_OWNER_FINGERPRINT"] and
@@ -516,19 +518,36 @@ print("EXACT_PROJECTION_VALIDATION_PASS")
 def validate_ops(env, expected):
     # Child env values never emitted and never supplied in command-line arguments.
     need((OPS_BACKEND/".venv/bin/python").is_file(),"OPS_VENV_MISSING")
-    result=command(str(OPS_BACKEND/".venv/bin/python"),"-B","-E","-c",OPS_VALIDATE,env={**env, "RECEPTION_VALIDATION_EXPECTED_ROWS": str(expected),
-                           "RECEPTION_VALIDATION_OWNER_FINGERPRINT": OWNER_EMAIL_SHA256},cwd=str(OPS_BACKEND),timeout=90)
-    need(result=="EXACT_PROJECTION_VALIDATION_PASS","PROJECTION_VALIDATION_FAILED")
+    result = subprocess.run(
+        [str(OPS_BACKEND/".venv/bin/python"), "-B", "-E", "-c", OPS_VALIDATE],
+        env={**env, "RECEPTION_VALIDATION_EXPECTED_ROWS": str(expected),
+             "RECEPTION_VALIDATION_OWNER_FINGERPRINT": OWNER_EMAIL_SHA256},
+        cwd=OPS_BACKEND, text=True, capture_output=True, timeout=90,
+    )
+    if result.returncode:
+        last = result.stderr.strip().splitlines()[-1:] or [""]
+        # Accept only labels literally present in the reviewed child program.
+        labels = set(re.findall(r'raise RuntimeError\("([A-Z_]+)"\)', OPS_VALIDATE))
+        prefix = "RuntimeError: "
+        if last[0].startswith(prefix) and last[0][len(prefix):] in labels:
+            raise Guard(last[0][len(prefix):])
+        error_types = {"AttributeError", "HTTPException", "ImportError", "ModuleNotFoundError", "NameError",
+                       "OperationalError", "ProgrammingError", "TypeError", "ValidationError", "ValueError"}
+        kind = last[0].split(":", 1)[0].split(".")[-1]
+        raise Guard("OPS_PROJECTION_ERROR_" + (kind.upper() if kind in error_types else "UNCLASSIFIED"))
+    need(result.stdout.strip() == "EXACT_PROJECTION_VALIDATION_PASS", "PROJECTION_VALIDATION_FAILED")
 
 
-def main():
+def main(preflight=False):
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGINT, interrupt)
     need(os.geteuid() == 0, "SERVER_ROOT_REQUIRED")
+    print("RECEPTION_ROOM_LIST_CHECK=PRODUCTION_DATABASE_SCOPE", flush=True)
     ops_env, staff_env = (actual_env(UNITS[app][0]) for app in ("operations", "staff"))
     need(ops_env.get("ENVIRONMENT", "").lower() == "production" and
          staff_env.get("STAFF_PAYROLL_ENV", "").lower() == "production", "PRODUCTION_SCOPE_UNVERIFIED")
     opsdb, staffdb = db_scope(ops_env, staff_env)
+    print("RECEPTION_ROOM_LIST_CHECK=NAMED_ACCOUNTS_AND_EXACT_OWNER", flush=True)
     links = approved_scope(opsdb, staffdb)
     owner = owner_account(opsdb)
     need(str(owner) not in links, "OWNER_AND_NAMED_SCOPE_OVERLAP")
@@ -537,9 +556,14 @@ def main():
         "operations": {OPS_FLAG: "true", OPS_PROPERTY: PROPERTY, OPS_URL: LIST_URL,
                        OWNER_FLAG: "true", OWNER_ID: str(owner)},
     }
+    print("RECEPTION_ROOM_LIST_CHECK=LIVE_PINS_AND_FOUR_SOURCE_GUARDS", flush=True)
     baseline, keys = runtime_guard(links, set(), opsdb, config)
     verify_list(keys["mirror"], False)
+    print("RECEPTION_ROOM_LIST_CHECK=DEFAULT_OFF_PRODUCTION_PROJECTIONS", flush=True)
     validate_ops(baseline["operations"], 0)
+    if preflight:
+        print("RECEPTION_ROOM_LIST_READ_ONLY_PREFLIGHT_VERIFIED=true", flush=True)
+        return
     originals = {}
     proposals = {}
     for app in config:
@@ -606,7 +630,8 @@ if __name__=="__main__":
                 stack.callback(os.close,fd)
                 try: fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 except BlockingIOError: raise Guard("ANOTHER_RELEASE_LOCK_ACTIVE") from None
-            main()
+            need(sys.argv[1:] in ([], ["--preflight"]), "INVALID_ACTIVATION_COMMAND")
+            main(preflight=sys.argv[1:] == ["--preflight"])
     except Guard as e:
         # Only fixed labels, never arbitrary errors or underlying exception details.
         known=re.fullmatch(r"[A-Z0-9_]+",str(e))
