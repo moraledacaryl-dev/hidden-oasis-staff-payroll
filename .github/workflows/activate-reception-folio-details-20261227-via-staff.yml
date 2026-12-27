@@ -1,0 +1,92 @@
+name: Protected Reception Accounting folio details activation
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/activate-reception-folio-details-20261227.json'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - name: Verify exact request and preceding protected code stages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          repo=moraledacaryl-dev/hidden-oasis-staff-payroll
+          request=.github/deploy-requests/activate-reception-folio-details-20261227.json
+          workflow=.github/workflows/activate-reception-folio-details-20261227-via-staff.yml
+          test "$(git diff --name-only "$BEFORE_SHA" "$RUN_SHA")" = "$request"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" | grep -Fx "$request" >/dev/null
+          git show "$BEFORE_SHA:$workflow" >/dev/null
+          git show "$BEFORE_SHA:scripts/activate_reception_folio_details_20261227.py" >/dev/null
+          jq -e '.target=="reception-private-accounting-folio-details" and .property_id=="253718" and .operations_sha=="470a0faaefdea5150203b8da8a4023e29108b915" and .accounting_sha=="72166dccd3c5f24d29e379d45ad1c27beae816e3" and .owner_approved_activation==true and .accounting_folio_details_authorized==true and .operations_folio_details_authorized==true and .reuse_existing_booking_evidence_key==true and .existing_five_panels_preserved==true and .financial_data_changes_authorized==false and .staff_account_changes_authorized==false and (.operations_stage_run_id|type=="number") and (.operations_stage_sha|test("^[a-f0-9]{40}$"))' "$request" >/dev/null
+          test "$(gh api repos/moraledacaryl-dev/operations-command-center/commits/main --jq .sha)" = "$(jq -r .operations_sha "$request")"
+          test "$(gh api repos/moraledacaryl-dev/accounting-program-online/commits/main --jq .sha)" = "$(jq -r .accounting_sha "$request")"
+          gh api "repos/$repo/actions/runs/52095355765" | jq -e '.head_sha=="587f1d80d3e92a162b20b61b6a0f8d1b952be9d7" and .name=="Protected Accounting Reception folio same-schema stage current config" and .status=="completed" and .conclusion=="success"' >/dev/null
+          gh api "repos/$repo/actions/runs/52093357385" | jq -e '.head_sha=="c2ce75131bc73ea3750ff41b364936791e76c5de" and .name=="Protected read-only Reception Accounting ledger coverage" and .status=="completed" and .conclusion=="success"' >/dev/null
+          stage_run=$(jq -r .operations_stage_run_id "$request")
+          stage_sha=$(jq -r .operations_stage_sha "$request")
+          gh api "repos/$repo/actions/runs/$stage_run" | jq -e --arg sha "$stage_sha" '.head_sha==$sha and .path==".github/workflows/deploy-operations-reception-folio-stage-current-config-20261227-via-staff.yml" and .event=="push" and .head_branch=="main" and .status=="completed" and .conclusion=="success"' >/dev/null
+          git merge-base --is-ancestor "$stage_sha" "$BEFORE_SHA"
+          preflight_run=$(jq -er '.activation_preflight_run_id|numbers' "$request")
+          preflight_sha=$(jq -er '.activation_preflight_sha|select(test("^[a-f0-9]{40}$"))' "$request")
+          gh api "repos/$repo/actions/runs/$preflight_run" | jq -e --arg sha "$preflight_sha" '.head_sha==$sha and .path==".github/workflows/read-only-reception-folio-activation-preflight-20261227.yml" and .event=="push" and .head_branch=="main" and .status=="completed" and .conclusion=="success"' >/dev/null
+          git merge-base --is-ancestor "$preflight_sha" "$BEFORE_SHA"
+          python -m py_compile scripts/activate_reception_folio_details_20261227.py
+          echo 'RECEPTION_FOLIO_DETAILS_ACTIVATION_EXACT_STAGE_GATES_PASSED=true'
+  activate:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Prepare the reviewed server-only script
+        id: bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          delimiter=$(cat /proc/sys/kernel/random/uuid)
+          {
+            printf 'script<<%s\n' "$delimiter"
+            cat <<'SERVER'
+          set -euo pipefail
+          set +x
+          umask 077
+          helper="$(mktemp /tmp/reception-folio-details-activation.XXXXXXXX.py)"
+          trap 'rm -f "$helper"' EXIT
+          cat > "$helper" <<'REVIEWED_RECEPTION_FOLIO_DETAILS'
+          SERVER
+            cat scripts/activate_reception_folio_details_20261227.py
+            cat <<'SERVER'
+          REVIEWED_RECEPTION_FOLIO_DETAILS
+          chmod 0600 "$helper"
+          if [[ "$(id -u)" == 0 ]]; then
+            flock -n /run/hiddenoasis-connected-workflows.release.lock /usr/bin/python3 "$helper"
+          else
+            sudo -n flock -n /run/hiddenoasis-connected-workflows.release.lock /usr/bin/python3 "$helper"
+          fi
+          SERVER
+            printf '%s\n' "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+      - name: Verify and activate private Accounting first, then scoped Operations
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 18m
+          script: ${{ steps.bundle.outputs.script }}
