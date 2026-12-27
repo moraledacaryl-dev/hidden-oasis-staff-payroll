@@ -36,6 +36,7 @@ from api.security import (
     verify_token,
 )
 
+from api.staff_hours_requests import check_attendance_verification, guard_related_attendance_decision, record_attendance_verification
 from core.auth import authenticate_user, verify_totp
 from core.mfa_security import (
     consume_recovery_code,
@@ -68,6 +69,7 @@ class AttendanceDecisionRequest(BaseModel):
     decision: str = Field(..., description="Approved, Rejected, or Needs Correction")
     reason: str | None = Field(default=None)
     approved_ot_hours: float = Field(default=0, ge=0)
+    hours_request_id: int | None = Field(default=None, ge=1)
 
 class ApiMessage(BaseModel):
     ok: bool
@@ -405,14 +407,26 @@ def build_app() -> FastAPI:
         ot_status = "Approved" if payload.approved_ot_hours > 0 and decision == "Approved" else ("Rejected" if decision == "Rejected" else "None")
         timestamp = now_iso()
         with db_conn(read_only=False) as conn:
+            has_hours_table = table_exists(conn, "staff_hours_requests")
+            if payload.hours_request_id is not None or has_hours_table:
+                conn.execute("BEGIN IMMEDIATE")
             row = fetchone(conn, "SELECT * FROM time_logs WHERE id=?", (time_log_id,))
             if not row: raise HTTPException(status_code=404, detail="Time log not found.")
+            linked_request = None
+            if payload.hours_request_id is not None:
+                linked_request, already_verified = check_attendance_verification(
+                    conn, payload.hours_request_id, row, user, decision, float(payload.approved_ot_hours), payload.reason,
+                )
+                if already_verified:
+                    return {"ok": True, "time_log": clean_row(row), "decision": decision, "already_verified": True}
+            elif has_hours_table:
+                guard_related_attendance_decision(conn, row, user, decision, float(payload.approved_ot_hours), payload.reason)
             conn.execute("""
                 UPDATE time_logs
                 SET attendance_status=?, reviewed_by=?, reviewed_at=?, approved_ot_hours=?, ot_status=?, notes=COALESCE(notes, '') || ?
                 WHERE id=?
             """, (attendance_status, user["display_name"], timestamp, float(payload.approved_ot_hours or 0), ot_status, f"\n[{timestamp}] {decision}: {payload.reason or ''}", time_log_id))
-            conn.execute("""
+            review_cursor = conn.execute("""
                 INSERT INTO attendance_reviews (time_log_id, reviewer, decision, reason, approved_ot_hours, created_at)
                 VALUES (?, ?, ?, ?, ?, ?)
             """, (time_log_id, user["display_name"], decision, payload.reason or "", float(payload.approved_ot_hours or 0), timestamp))
@@ -427,8 +441,10 @@ def build_app() -> FastAPI:
                     "reason": payload.reason or "",
                 },
             )
-            conn.commit()
             updated = fetchone(conn, "SELECT * FROM time_logs WHERE id=?", (time_log_id,))
+            if linked_request is not None:
+                record_attendance_verification(conn, linked_request, updated, int(review_cursor.lastrowid), user)
+            conn.commit()
         return {"ok": True, "time_log": clean_row(updated or {}), "decision": decision, "reviewed_by": user["display_name"], "reviewed_at": timestamp}
 
     @app.get(f"{API_PREFIX}/attendance/reviews", dependencies=[Depends(require_api_key)])

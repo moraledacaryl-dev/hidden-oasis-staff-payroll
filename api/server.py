@@ -70,6 +70,7 @@ from api.split_shift_actual_reconciliation import reconcile_unlinked_split_shift
 from api.staff_attachment_security import ensure_attachment_schema
 from api.staff_attachment_security import router as staff_attachment_router
 from api.staff_published_portal import router as staff_published_portal_router
+from api.staff_hours_requests import ensure_schema as ensure_staff_hours_schema, router as staff_hours_router
 from api.staff_self_service import router as staff_self_service_router
 from api.statutory_settlements import ensure_statutory_settlement_schema, router as statutory_settlements_router
 from api.statutory_agency_remittances import ensure_schema as ensure_agency_remittance_schema, router as agency_remittances_router
@@ -126,6 +127,7 @@ def initialize_runtime() -> None:
         # HR/leave compatibility upgrades are also part of the runtime contract;
         # no HR request should be the first writer of production schema.
         ensure_hr_schema(conn)
+        ensure_staff_hours_schema(conn)
         # Attachment metadata is security-sensitive and must exist before the
         # hardened upload/download routes begin serving traffic.
         ensure_attachment_schema(conn)
@@ -304,6 +306,7 @@ ROUTERS = (
     schedule_publication_router,
     schedule_canonical_runtime_router,
     staff_published_portal_router,
+    staff_hours_router,
     attendance_compliance_router,
     attendance_template_import_router,
     attendance_template_split_shift_router,
