@@ -1,0 +1,13 @@
+{
+  "target": "accounting-reception-folio-stage-production",
+  "release_sha": "72166dccd3c5f24d29e379d45ad1c27beae816e3",
+  "reviewed_candidate": "6d1c9a0b7047503671f10580ca6f031475b06b9c",
+  "previous_accounting_sha": "47b2b4bf70f10b02684d37f2a74809ff4d8a38a7",
+  "schema_revision": "0020_breakfast_preselection",
+  "owner_approved_release": true,
+  "feature_activation_authorized": false,
+  "financial_data_changes_authorized": false,
+  "staff_account_changes_authorized": false,
+  "configuration_changes_authorized": false,
+  "purpose": "User-requested code-only staging of the new local Accounting ledger projection. Do not enable new flags or change existing configurations."
+}
