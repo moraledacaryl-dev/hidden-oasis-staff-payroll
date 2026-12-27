@@ -1,0 +1,487 @@
+name: Protected read-only obsolete runtime and generated build census
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/read-only-retired-build-census-20261227.yml']
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - name: Read only canonical capacity, exact existing runtime pin and old release evidence
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 25m
+          script: |
+            set -euo pipefail
+            set +x
+            sudo -n bash -s <<'DIAG'
+            set -euo pipefail
+            set +x
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -n 199
+            exec 198>/run/operations-command-center.deploy.lock
+            flock -n 198
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -n 197
+            exec 200>/run/hiddenoasis-accounting-release/deployment.lock
+            flock -n 200
+            set -a
+            source /etc/hiddenoasis/staff-payroll.env
+            set +a
+            repo=/root/repos/hidden-oasis-staff-payroll
+            runtime=/opt/hiddenoasis/staff-payroll
+            test "$(readlink -f "$runtime/current")" = "$runtime/releases/1d62c678c475f104889f809b526a31a4e098ceaa"
+            test "$(cat /var/lib/hiddenoasis/staff-payroll/deployed-sha)" = 1d62c678c475f104889f809b526a31a4e098ceaa
+            test "$(readlink -f /opt/operations-command-center/current)" = /opt/operations-command-center/releases/8c2dc1f8408a5cfa4f64724c47a8caec210125d0
+            test "$(readlink -f /opt/accounting-current)" = /opt/accounting-releases/3105e7affa13779bd02200b24e73ee11228d67a6
+            test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = d68cc26b9648131562afd5a746b198164e8f4d5f
+            test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa
+            for unit in staff-payroll-api staff-payroll-web hiddenoasis-staff-integration-worker operations-backend operations-frontend accounting-backend accounting-frontend pos-backend pos-frontend hiddenoasis-inventory-backend; do systemctl is-active --quiet "$unit"; done
+            for url in http://127.0.0.1:8001/health http://127.0.0.1:3001/login https://staff.hiddenoasis.app/login https://operations.hiddenoasis.app/api/readyz https://accounting.hiddenoasis.app/healthz https://pos.hiddenoasis.app/login https://inventory.hiddenoasis.app/api/v1/ready; do curl -fLsS --max-time 20 -o /dev/null "$url"; done
+            echo FIVE_OLD_RUNTIME_PINS_AND_HEALTH_CONFIRMED=true
+            python3 - <<'PYACC'
+            import os,re,stat,subprocess,sys,pwd,hashlib,csv,base64,ssl
+            from pathlib import Path
+            SOURCE=Path('/opt/accounting-program-online')
+            ROOT=Path('/opt/accounting-releases')
+            BACKUP=Path('/var/backups/hiddenoasis/accounting')
+            GIB=1024**3
+            FLOOR=4*GIB
+            TARGET=8*GIB
+            # Reviewed remote source commit and exact dependency/prepare blobs.
+            # Only these five owner-authorized old builds are eligible; source remains.
+            CANDIDATES={
+                'a117740c207a16957168477ace41bac3981cae5b':('959a1a0ab0c7d8702891c2e7696d49e5689f49dc',574779392),
+                'b3f6d639c3f0386c75fefa08fbfec9f096c5d6f5':('959a1a0ab0c7d8702891c2e7696d49e5689f49dc',574803968),
+                '58655d89de6f9c57765fcb916486d6e27d66a89c':('959a1a0ab0c7d8702891c2e7696d49e5689f49dc',574824448),
+                'aab84f0278386b9fdee331dacd455f60bf983673':('959a1a0ab0c7d8702891c2e7696d49e5689f49dc',574844928),
+                'd4622869c395867e0ef97299b87b5d5c4f0e31ac':('959a1a0ab0c7d8702891c2e7696d49e5689f49dc',575078400),
+            }
+            PROTECTED={
+                '3105e7affa13779bd02200b24e73ee11228d67a6',
+                '47b2b4bf70f10b02684d37f2a74809ff4d8a38a7',
+                '7e71672bbb4c81000380ded4549d45e5b5974176',
+                '564c215603d07d5db85abcf4635ef695d91676b1',
+                '125ee62278784dc4174a60a7edacf22b0c406d2c',
+                '1cc26ae3e6dd1d75faea8b8bbd08d27f70b1a639',
+            }
+            class Guard(RuntimeError):pass
+            def need(ok,label):
+                if not ok:raise Guard(label)
+            def cmd(*args):
+                return subprocess.check_output(args,stderr=subprocess.DEVNULL)
+            def git(path,*args):
+                return cmd('git','-C',str(path),*args)
+            def free():
+                s=os.statvfs(BACKUP);return s.f_bavail*s.f_frsize
+            def within(x,p):
+                s=str(p);return x==s or x.startswith(s+'/')
+            def digest(path):
+                # Only selected known dependency/build inputs; no env files.
+                h=hashlib.sha256()
+                with path.open('rb') as f:
+                    for chunk in iter(lambda:f.read(1048576),b''):h.update(chunk)
+                return h.hexdigest()
+            def active_references(path):
+                for base in (ROOT,ROOT.parent):
+                    for link in base.iterdir():
+                        if link.is_symlink():
+                            try:need(not within(str(link.resolve(strict=True)),path),'SYMLINK_REFERENCE')
+                            except FileNotFoundError:pass
+                for proc in Path('/proc').iterdir():
+                    if not proc.name.isdigit():continue
+                    try:
+                        for fd in [proc/'cwd',proc/'exe',proc/'root',*list((proc/'fd').iterdir())]:
+                            try:
+                                value=os.readlink(fd).removesuffix(' (deleted)')
+                                need(not within(value,path),'ACTIVE_PROCESS_REFERENCE')
+                            except (FileNotFoundError,ProcessLookupError):pass
+                        try:
+                            for row in (proc/'maps').read_text(errors='replace').splitlines():
+                                fields=row.split(None,5)
+                                if len(fields)==6 and fields[5].startswith('/'):
+                                    need(not within(fields[5].removesuffix(' (deleted)'),path),'ACTIVE_MAPPED_FILE')
+                        except (FileNotFoundError,ProcessLookupError):pass
+                    except (FileNotFoundError,ProcessLookupError):pass
+                    except PermissionError:raise Guard('UNREADABLE_PROCESS_REFERENCE')
+                # Examine only installed service path/command metadata, never
+                # output raw values, arguments, names or environment content.
+                units=cmd('systemctl','list-units','--all','--type=service','--no-legend','--no-pager','--plain').decode().splitlines()
+                for row in units:
+                    name=row.strip().split()[0] if row.strip() else ''
+                    if not name.endswith('.service'):continue
+                    result=subprocess.run(['systemctl','show',name,'--property=WorkingDirectory,RootDirectory,ExecStart,ExecStartPre,ExecStartPost,ExecStop,EnvironmentFiles'],capture_output=True)
+                    need(result.returncode==0,'SYSTEMD_REFERENCE_UNREADABLE')
+                    need(str(path).encode() not in result.stdout,'SYSTEMD_REFERENCE')
+            def mount_guard(path,dev):
+                need(path.resolve()==path and path.is_dir() and not path.is_symlink(),'NOT_CANONICAL_DIR')
+                need(path.stat().st_dev==dev,'NOT_BACKUP_FILESYSTEM')
+                for line in Path('/proc/self/mountinfo').read_text().splitlines():
+                    m=re.sub(r'\\([0-7]{3})',lambda x:chr(int(x.group(1),8)),line.split()[4])
+                    need(not within(m,path),'NESTED_MOUNT')
+            def worktree_entries():
+                rows=git(SOURCE,'worktree','list','--porcelain').decode().split('\n\n')
+                result={}
+                for block in rows:
+                    parts=block.splitlines()
+                    if parts and parts[0].startswith('worktree '):
+                        result[parts[0][9:]]=parts[1:]
+                return result
+            def protected_guard():
+                need(Path('/opt/accounting-current').resolve()==ROOT/'3105e7affa13779bd02200b24e73ee11228d67a6','CURRENT_RELEASE_CHANGED')
+                need(git(SOURCE,'cat-file','-t','3105e7affa13779bd02200b24e73ee11228d67a6').decode().strip()=='commit','SOURCE_ACTIVE_MISSING')
+                need(not (set(CANDIDATES)&PROTECTED),'PROTECTED_ALLOWLIST_OVERLAP')
+                for sha in PROTECTED:
+                    p=ROOT/sha
+                    need(p.is_dir() and not p.is_symlink(),'PROTECTED_RELEASE_MISSING')
+                    need(git(p,'rev-parse','HEAD').decode().strip()==sha,'PROTECTED_RELEASE_IDENTITY_CHANGED')
+                for sha in CANDIDATES:
+                    git(SOURCE,'cat-file','-e',sha+'^{commit}')
+            def allowed_generated(name):
+                if name in ('.release-manifest','frontend/next-env.d.ts'):return True
+                if name.startswith(('backend/.venv/','frontend/node_modules/','frontend/.next/')):return True
+                parts=Path(name).parts
+                return name.startswith('backend/') and '__pycache__' in parts and name.endswith(('.pyc','.pyo'))
+            def verified_public_pip_ca(path,name):
+                # requirements.lock.txt does NOT include standalone certifi.
+                # venv bootstrap pip vendors this exact public CA bundle.
+                # Permit only its canonical path and installed pip RECORD
+                # hash, and confirm it parses as public certificates only.
+                if name!='backend/.venv/lib/python3.12/site-packages/pip/_vendor/certifi/cacert.pem':return False
+                q=path/name
+                if not q.is_file() or q.is_symlink():return False
+                raw=q.read_bytes()
+                if b'PRIVATE KEY' in raw:return False
+                begins=re.findall(br'-----BEGIN ([^-\r\n]+)-----',raw)
+                ends=re.findall(br'-----END ([^-\r\n]+)-----',raw)
+                if not begins or begins!=ends or any(x!=b'CERTIFICATE' for x in begins):return False
+                site=q.parents[3]
+                records=list(site.glob('pip-*.dist-info/RECORD'))
+                if len(records)!=1 or not records[0].is_file() or records[0].is_symlink():return False
+                expected='sha256='+base64.urlsafe_b64encode(hashlib.sha256(raw).digest()).decode().rstrip('=')
+                with records[0].open(newline='') as f:
+                    matches=[row for row in csv.reader(f) if row and row[0]=='pip/_vendor/certifi/cacert.pem']
+                if len(matches)!=1 or len(matches[0])!=3 or matches[0][1]!=expected or matches[0][2]!=str(len(raw)):return False
+                ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                ctx.load_verify_locations(cafile=str(q))
+                return bool(ctx.get_ca_certs())
+            def check_target(sha,dev):
+                path=ROOT/sha
+                mount_guard(path,dev)
+                need(sha not in PROTECTED,'PROTECTED_RELEASE')
+                listed=worktree_entries().get(str(path),[])
+                need('HEAD '+sha in listed and 'detached' in listed and not any(l.startswith(('locked','prunable','branch ')) for l in listed),'NOT_EXACT_UNLOCKED_DETACHED_WORKTREE')
+                need(git(path,'rev-parse','HEAD').decode().strip()==sha,'WORKTREE_SHA_MISMATCH')
+                common=Path(git(path,'rev-parse','--path-format=absolute','--git-common-dir').decode().strip()).resolve()
+                need(common==(SOURCE/'.git').resolve(),'WORKTREE_SOURCE_MISMATCH')
+                need(not git(path,'status','--porcelain','--untracked-files=no').strip(),'TRACKED_WORKTREE_MODIFIED')
+                need(not any(r.startswith(b'160000 ') for r in git(path,'ls-files','--stage','-z').split(b'\0')),'SUBMODULE_PRESENT')
+                git(SOURCE,'merge-base','--is-ancestor',sha,'3105e7affa13779bd02200b24e73ee11228d67a6')
+                lockblob,measured=CANDIDATES[sha]
+                for key,blob in (
+                    ('scripts/release/prepare-release.sh','522708ea68611e5391101cf21ce4d9b58a74c561'),
+                    ('backend/requirements.txt','6d1e3652635b525e2ff2f1860620cf118e71dcb2'),
+                    ('backend/requirements.lock.txt','03ff0cbbe955bc27b32b92e0cf1252bee38af397'),
+                    ('frontend/package-lock.json',lockblob),
+                ):
+                    need(git(SOURCE,'rev-parse',sha+':'+key).decode().strip()==blob,'REBUILD_SOURCE_BLOB_MISMATCH')
+                m=path/'.release-manifest'
+                need(m.is_file() and not m.is_symlink(),'MANIFEST_NOT_REGULAR')
+                fields={}
+                for row in m.read_text().splitlines():
+                    k,_,v=row.partition('=')
+                    if k in ('release_sha','tree_sha','alembic_head','backend_requirements_sha256','frontend_lock_sha256'):fields[k]=v
+                need(fields.get('release_sha')==sha and fields.get('tree_sha')==git(SOURCE,'rev-parse',sha+'^{tree}').decode().strip(),'MANIFEST_IDENTITY_MISMATCH')
+                need(bool(re.fullmatch(r'00(?:17|18|19|20)_[a-z0-9_]+',fields.get('alembic_head',''))),'RELEASE_SCHEMA_MANIFEST_INVALID')
+                need(fields.get('backend_requirements_sha256')==digest(path/'backend/requirements.txt') and fields.get('frontend_lock_sha256')==digest(path/'frontend/package-lock.json'),'MANIFEST_DEPENDENCY_HASH_MISMATCH')
+                # Check every ignored and untracked file, not simply the
+                # default git status. Only canonical build artifacts allowed.
+                for args in (
+                    ('ls-files','--others','--exclude-standard','-z'),
+                    ('ls-files','--others','--ignored','--exclude-standard','-z'),
+                ):
+                    for raw in git(path,*args).split(b'\0'):
+                        if not raw:continue
+                        name=os.fsdecode(raw)
+                        need(allowed_generated(name),'UNKNOWN_UNTRACKED_OR_IGNORED_FILE')
+                        low=Path(name).name.lower()
+                        need(not(low=='.env' or low.startswith('.env.') or low.endswith(('.db','.sqlite','.sqlite3','.pem','.key','.p12','.pfx','.tar.gz'))) or verified_public_pip_ca(path,name),'POSSIBLE_SECRET_OR_DATA_ARTIFACT')
+                for rel in ('data','uploads','backend/data','backend/uploads','storage','backups','db'):
+                    q=path/rel
+                    need(not q.is_symlink() and (not q.exists() or (q.is_dir() and next(q.iterdir(),None) is None)),'POSSIBLE_DATA_DIRECTORY')
+                allowed_uid={0,pwd.getpwnam('hiddenoasis').pw_uid}
+                for cur,dirs,files in os.walk(path,followlinks=False,onerror=lambda e: (_ for _ in ()).throw(e)):
+                    for name in dirs+files:
+                        q=Path(cur)/name
+                        st=q.lstat()
+                        need(st.st_dev==dev and st.st_uid in allowed_uid,'UNEXPECTED_DEVICE_OR_OWNER')
+                        if stat.S_ISLNK(st.st_mode):
+                            target=q.resolve(strict=True)
+                            canonical_py=(str(q).startswith(str(path/'backend/.venv/bin')+'/') and re.fullmatch(r'python(?:3(?:\.[0-9]+)?)?',q.name) and re.fullmatch(r'/usr/bin/python3(?:\.[0-9]+)?',str(target)) and target.is_file())
+                            need(within(str(target),path) or canonical_py,'UNEXPECTED_EXTERNAL_SYMLINK')
+                        else:
+                            need(stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode),'SPECIAL_FILE')
+                            need(not bool(st.st_mode&0o002),'WORLD_WRITABLE_ARTIFACT')
+                active_references(path)
+                size=int(cmd('du','-x','-s','-B1','--',str(path)).split()[0])
+                need(size>=measured*9//10 and size<=measured*11//10,'RELEASE_SIZE_CHANGED')
+                return size,(path.stat().st_dev,path.stat().st_ino)
+            
+            active='3105e7affa13779bd02200b24e73ee11228d67a6'
+            dirs=sorted((p for p in ROOT.iterdir() if p.is_dir() and not p.is_symlink() and re.fullmatch(r'[0-9a-f]{40}',p.name)),key=lambda p:p.stat().st_mtime_ns,reverse=True)
+            PROTECTED=set([active]+[p.name for p in dirs if p.name!=active][:5])
+            CANDIDATES={}
+            print('ACCOUNTING_RELEASE_COUNT',len(dirs),'KEEP',','.join(sorted(PROTECTED)),flush=True)
+            for p in dirs:
+                if p.name in PROTECTED:continue
+                try:
+                    size=int(cmd('du','-x','-s','-B1','--',str(p)).split()[0])
+                    lockblob=git(SOURCE,'rev-parse',p.name+':frontend/package-lock.json').decode().strip()
+                    CANDIDATES[p.name]=(lockblob,size)
+                except Exception:print('ACCOUNTING_CANDIDATE_HELD',p.name,'SOURCE_OR_MEASURE_UNAVAILABLE',flush=True)
+            protected_guard()
+            for sha in CANDIDATES:
+                try:
+                    size,_=check_target(sha,BACKUP.stat().st_dev)
+                    print('ACCOUNTING_RETIRED_REGENERABLE_VERIFIED',sha,size,flush=True)
+                except Guard as e:print('ACCOUNTING_CANDIDATE_HELD',sha,str(e),flush=True)
+                except Exception:print('ACCOUNTING_CANDIDATE_HELD',sha,'UNEXPECTED_CHECK_FAILURE',flush=True)
+            protected_guard()
+            PYACC
+            python3 - <<'PYOCC'
+            from pathlib import Path
+            import os, stat, subprocess, json, hashlib, tarfile, re, shutil
+            ROOT=Path('/opt/operations-command-center/releases')
+            SOURCE=Path('/root/repos/operations-command-center')
+            BACKUP=Path('/root/backups/operations-command-center')
+            ACC=Path('/var/backups/hiddenoasis/accounting')
+            ACTIVE='8c2dc1f8408a5cfa4f64724c47a8caec210125d0'
+            # Three exact oldest copies only; retain active plus five more recent builds.
+            KEEP={'8c2dc1f8408a5cfa4f64724c47a8caec210125d0','2f68c5a0ea72985c0647f7bb797eed07d43d9af6','c2dbb254221afb97e074e7ba5a483040aec9cb43','e86f13ed8960315d59d4a49631496322dbd51f3b','230081fbea13518ba0c517e881309cb48d3c2e81','a703196f7d2e920f25e24a414f82ad0ef9290444'}
+            CANDIDATES={'0cef86e5715fbc1f3af790baa2448d7cddb6d4fc':1033248768,'f79bf27404cbaba848344e890e66991551d1e095':1033277440,'59435c3d2a06eba35b70e861f08a41cd168a957b':1033347072}
+            class Guard(Exception): pass
+            def need(ok,label):
+                if not ok: raise Guard(label)
+            def cmd(*a): return subprocess.check_output(a,stderr=subprocess.DEVNULL)
+            def git(*a):return cmd('git','-C',str(SOURCE),*a)
+            def within(s,p):return s==str(p) or s.startswith(str(p)+'/')
+            def sha256(f):
+                h=hashlib.sha256()
+                while b:=f.read(1024*1024):h.update(b)
+                return h.hexdigest()
+            def digest(p):
+                with open(p,'rb') as f:return sha256(f)
+            def free():
+                s=os.statvfs(ACC);return s.f_bavail*s.f_frsize
+            def pins():
+                need((ROOT.parent/'current').resolve()==ROOT/ACTIVE,'OPERATIONS_CURRENT_CHANGED')
+                need(Path('/opt/accounting-current').resolve()==Path('/opt/accounting-releases/3105e7affa13779bd02200b24e73ee11228d67a6'),'ACCOUNTING_CURRENT_CHANGED')
+                need(Path('/opt/hiddenoasis/staff-payroll/current').resolve()==Path('/opt/hiddenoasis/staff-payroll/releases/1d62c678c475f104889f809b526a31a4e098ceaa'),'STAFF_CURRENT_CHANGED')
+                need(cmd('git','-C','/opt/pos-cloud-online','rev-parse','HEAD').decode().strip()=='d68cc26b9648131562afd5a746b198164e8f4d5f','POS_CHANGED')
+                need(cmd('git','-C','/opt/inventory-procurement-online','rev-parse','HEAD').decode().strip()=='2981f7f73160302638201df3f7574c234989f5aa','INVENTORY_CHANGED')
+                for s in KEEP:
+                    p=ROOT/s
+                    need(p.is_dir() and not p.is_symlink(),'KEEP_RELEASE_MISSING')
+                    need(json.loads((p/'release-manifest.json').read_text())['release_sha']==s,'KEEP_RELEASE_MANIFEST')
+                for url in ['https://operations.hiddenoasis.app/api/readyz','https://accounting.hiddenoasis.app/healthz','https://pos.hiddenoasis.app/login','https://inventory.hiddenoasis.app/api/v1/ready','https://staff.hiddenoasis.app/login']:
+                    cmd('curl','-fLsS','--max-time','15','-o','/dev/null',url)
+            def refs(path):
+                for base in (ROOT,ROOT.parent):
+                    for link in base.iterdir():
+                        if link.is_symlink():
+                            need(not within(str(link.resolve()),path),'SYMLINK_REFERENCE')
+                for proc in Path('/proc').iterdir():
+                    if not proc.name.isdigit():continue
+                    try:
+                        for fd in [proc/'cwd',proc/'exe',proc/'root',*list((proc/'fd').iterdir())]:
+                            try:need(not within(os.readlink(fd).removesuffix(' (deleted)'),path),'PROCESS_REFERENCE')
+                            except (FileNotFoundError,ProcessLookupError):pass
+                        try:
+                            for row in (proc/'maps').read_text(errors='replace').splitlines():
+                                f=row.split(None,5)
+                                if len(f)==6 and f[5].startswith('/'):need(not within(f[5].removesuffix(' (deleted)'),path),'MAPPED_REFERENCE')
+                        except (FileNotFoundError,ProcessLookupError):pass
+                    except (FileNotFoundError,ProcessLookupError):pass
+                units=cmd('systemctl','list-units','--all','--type=service','--no-legend','--no-pager','--plain').decode().splitlines()
+                for row in units:
+                    name=row.strip().split()[0] if row.strip() else ''
+                    if name.endswith('.service'):
+                        need(str(path).encode() not in cmd('systemctl','show',name,'--property=WorkingDirectory,RootDirectory,ExecStart,ExecStartPre,ExecStartPost,ExecStop,EnvironmentFiles'),'SYSTEMD_REFERENCE')
+            def generated(rel):
+                return rel in {'release.env','release-manifest.json','frontend/next-env.d.ts','frontend/tsconfig.tsbuildinfo','frontend/.tsbuildinfo'} or rel.startswith(('backend/.venv/','frontend/node_modules/','frontend/.next/','backend/.pytest_cache/')) or '__pycache__' in Path(rel).parts
+            def check(s):
+                p=ROOT/s
+                need(p.is_dir() and not p.is_symlink() and p.resolve()==p,'NOT_CANONICAL_DIR')
+                dev=p.stat().st_dev
+                need(dev==ACC.stat().st_dev,'NOT_SHARED_FILESYSTEM')
+                for line in Path('/proc/self/mountinfo').read_text().splitlines():
+                    m=re.sub(r'\\([0-7]{3})',lambda x:chr(int(x.group(1),8)),line.split()[4])
+                    need(not within(m,p),'NESTED_MOUNT')
+                git('cat-file','-e',s+'^{commit}')
+                need(('worktree '+str(p)+'\n').encode() not in git('worktree','list','--porcelain'),'REGISTERED_WORKTREE_HELD')
+                git('merge-base','--is-ancestor',s,ACTIVE)
+                m=p/'release-manifest.json';need(m.is_file() and not m.is_symlink(),'MANIFEST_MISSING')
+                obj=json.loads(m.read_text())
+                need(obj.get('release_sha')==s,'MANIFEST_SHA')
+                need(obj.get('package_lock_sha256')==digest(p/'frontend/package-lock.json') and obj.get('requirements_sha256')==digest(p/'backend/requirements.txt'),'MANIFEST_DEPENDENCY_HASH')
+                need((p/'release.env').is_file() and not (p/'release.env').is_symlink() and (p/'release.env').read_text().strip()==f'RELEASE_SHA={s}','RELEASE_METADATA')
+                for field in ('database_backup','uploads_backup'):
+                    b=Path(obj.get(field,''))
+                    need(b.is_absolute() and within(str(b),BACKUP) and not within(str(b),p),'BACKUP_OUTSIDE_RELEASE')
+                # Check every archived regular source file byte-for-byte; source is
+                # preserved in the canonical repository. No copying or deleting backups.
+                tracked=set()
+                proc=subprocess.Popen(['git','-C',str(SOURCE),'archive',s],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+                try:
+                    with tarfile.open(fileobj=proc.stdout,mode='r|') as t:
+                        for item in t:
+                            if item.isdir():continue
+                            rel=item.name; q=p/rel; tracked.add(rel)
+                            need(not Path(rel).is_absolute() and '..' not in Path(rel).parts,'ARCHIVE_PATH')
+                            if item.isfile():
+                                need(q.is_file() and not q.is_symlink(),'SOURCE_FILE_MISSING')
+                                need(sha256(t.extractfile(item))==digest(q),'SOURCE_FILE_CHANGED')
+                            elif item.issym():need(q.is_symlink() and os.readlink(q)==item.linkname,'SOURCE_LINK_CHANGED')
+                            else:raise Guard('ARCHIVE_SPECIAL_FILE')
+                finally:
+                    proc.stdout.close()
+                    need(proc.wait()==0,'ARCHIVE_FAILED')
+                need(bool(tracked),'EMPTY_ARCHIVE')
+                for cur,dirs,files in os.walk(p,followlinks=False):
+                    for name in dirs+files:
+                        q=Path(cur)/name;st=q.lstat();rel=q.relative_to(p).as_posix()
+                        need(st.st_dev==dev and st.st_uid==0,'DEVICE_OR_OWNER')
+                        if stat.S_ISLNK(st.st_mode):
+                            target=str(q.resolve(strict=False))
+                            py=rel.startswith('backend/.venv/bin/python') and re.fullmatch(r'/usr/bin/python3(?:\.[0-9]+)?',target)
+                            cache=rel=='frontend/.next/standalone/.next/cache' and target=='/var/cache/operations-command-center/frontend'
+                            need(within(target,p) or py or cache,'EXTERNAL_LINK')
+                        else:need(stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode),'SPECIAL_FILE')
+                        if not stat.S_ISDIR(st.st_mode):
+                            need(rel in tracked or generated(rel),'UNKNOWN_EXTRA_FILE')
+                            if rel not in tracked and not rel.startswith(('backend/.venv/','frontend/node_modules/')):
+                                low=q.name.lower()
+                                need((low!='.env' and not low.startswith('.env.') and not low.endswith(('.db','.sqlite','.sqlite3','.pem','.key','.p12','.pfx','.dump','.tar.gz'))) or rel=='release.env','POSSIBLE_DATA_OR_SECRET')
+                for rel in ('data','uploads','backend/data','backend/uploads','storage','backups','db'):
+                    q=p/rel
+                    need(not q.is_symlink() and (not q.exists() or q.is_dir()),'DATA_DIRECTORY_TYPE_'+rel)
+                    if q.exists():
+                        entries=list(q.iterdir())
+                        # Every exact candidate's Git source has only this zero-byte
+                        # tracked placeholder in backend/uploads; archive comparison
+                        # already proved its bytes. All real uploads remain prohibited.
+                        placeholder=(rel=='backend/uploads' and len(entries)==1 and
+                                     entries[0].name=='.gitkeep' and
+                                     (rel+'/.gitkeep') in tracked and entries[0].is_file() and
+                                     not entries[0].is_symlink() and entries[0].stat().st_size==0)
+                        need(not entries or placeholder,'DATA_DIRECTORY_NONEMPTY_'+rel)
+                refs(p)
+                size=int(cmd('du','-x','-s','-B1',str(p)).split()[0]);need(CANDIDATES[s]*9//10<=size<=CANDIDATES[s]*11//10,'SIZE_CHANGED')
+                return size
+            
+            
+            dirs=sorted((p for p in ROOT.iterdir() if p.is_dir() and not p.is_symlink() and re.fullmatch(r'[0-9a-f]{40}',p.name)),key=lambda p:p.stat().st_mtime_ns,reverse=True)
+            KEEP=set([ACTIVE]+[p.name for p in dirs if p.name!=ACTIVE][:5])
+            CANDIDATES={}
+            print('OCC_RELEASE_COUNT',len(dirs),'KEEP',','.join(sorted(KEEP)),flush=True)
+            for p in dirs:
+                if p.name in KEEP:continue
+                try:CANDIDATES[p.name]=int(cmd('du','-x','-s','-B1',str(p)).split()[0])
+                except Exception:print('OCC_CANDIDATE_HELD',p.name,'MEASURE_UNAVAILABLE',flush=True)
+            pins()
+            for sha in CANDIDATES:
+                try:print('OCC_RETIRED_REGENERABLE_VERIFIED',sha,check(sha),flush=True)
+                except Guard as e:print('OCC_CANDIDATE_HELD',sha,str(e),flush=True)
+                except Exception:print('OCC_CANDIDATE_HELD',sha,'UNEXPECTED_CHECK_FAILURE',flush=True)
+            pins()
+            PYOCC
+            python3 - <<'PYOTHER'
+            from pathlib import Path
+            import os,re,subprocess,stat,shutil
+            def cmd(*a):return subprocess.check_output(a,stderr=subprocess.DEVNULL)
+            def within(s,p):return s==str(p) or s.startswith(str(p)+'/')
+            def refs(p):
+                if not p.exists():return -1
+                p=p.resolve();count=0
+                for proc in Path('/proc').iterdir():
+                    if not proc.name.isdigit():continue
+                    try:
+                        for fd in [proc/'cwd',proc/'exe',proc/'root',*list((proc/'fd').iterdir())]:
+                            try:count+=within(os.readlink(fd).removesuffix(' (deleted)'),p)
+                            except (FileNotFoundError,ProcessLookupError):pass
+                        try:
+                            for row in (proc/'maps').read_text(errors='replace').splitlines():
+                                f=row.split(None,5)
+                                if len(f)==6 and f[5].startswith('/'):count+=within(f[5].removesuffix(' (deleted)'),p)
+                        except (FileNotFoundError,ProcessLookupError):pass
+                    except (FileNotFoundError,ProcessLookupError):pass
+                    except PermissionError:return -1
+                for base in (p.parent,Path('/opt'),Path('/opt/hiddenoasis/staff-payroll')):
+                    if base.is_dir():
+                        for link in base.iterdir():
+                            if link.is_symlink():count+=within(str(link.resolve()),p)
+                units=cmd('systemctl','list-units','--all','--type=service','--no-legend','--no-pager','--plain').decode().splitlines()
+                for row in units:
+                    name=row.strip().split()[0] if row.strip() else ''
+                    if name.endswith('.service'):
+                        result=subprocess.run(['systemctl','show',name,'--property=WorkingDirectory,RootDirectory,ExecStart,ExecStartPre,ExecStartPost,ExecStop,EnvironmentFiles'],capture_output=True)
+                        if result.returncode!=0:return -1
+                        count+=str(p).encode() in result.stdout
+                return count
+            dev=Path('/var/backups/hiddenoasis/accounting').stat().st_dev
+            staffroot=Path('/opt/hiddenoasis/staff-payroll/releases')
+            active='1d62c678c475f104889f809b526a31a4e098ceaa'
+            dirs=sorted((p for p in staffroot.iterdir() if p.is_dir() and not p.is_symlink() and re.fullmatch(r'[0-9a-f]{40}',p.name)),key=lambda p:p.stat().st_mtime_ns,reverse=True)
+            keep=set([active]+[p.name for p in dirs if p.name!=active][:5])
+            print('STAFF_RELEASE_COUNT',len(dirs),'KEEP',','.join(sorted(keep)),flush=True)
+            for p in dirs:
+                if p.name not in keep:
+                    source=Path('/root/repos/hidden-oasis-staff-payroll')
+                    exact=subprocess.run(['git','-C',str(source),'cat-file','-e',p.name+'^{commit}'],capture_output=True).returncode==0
+                    size=int(cmd('du','-x','-s','-B1',str(p)).split()[0])
+                    # Staff release contents require canonical archive integrity review if any are present.
+                    print('STAFF_RETIRED_REVIEW_ONLY',p.name,size,'source_commit',exact,'active_refs',refs(p),flush=True)
+            for label,root in (('POS','/opt/pos-cloud-online'),('INVENTORY','/opt/inventory-procurement-online')):
+                root=Path(root)
+                print(label+'_DIRECT_RUNTIME_PROTECTED',cmd('git','-C',str(root),'rev-parse','HEAD').decode().strip(),flush=True)
+                for suffix in ('releases','deployments'):
+                    p=root/suffix
+                    if p.is_dir() and not p.is_symlink():
+                        entries=[q.name for q in p.iterdir() if q.is_dir() and not q.is_symlink() and re.fullmatch(r'[0-9a-f]{40}',q.name)]
+                        print(label+'_EXACT_RELEASE_ROOT_REVIEW_ONLY',suffix,len(entries),flush=True)
+                for p in (Path(str(root)+'-releases'),Path(str(root)+'-deployments')):
+                    if p.is_dir() and not p.is_symlink():
+                        entries=[q.name for q in p.iterdir() if q.is_dir() and not q.is_symlink() and re.fullmatch(r'[0-9a-f]{40}',q.name)]
+                        print(label+'_ADJACENT_RELEASE_ROOT_REVIEW_ONLY',p.name,len(entries),flush=True)
+            cache=[('root-npm','/root/.npm/_cacache'),('root-pip','/root/.cache/pip'),('root-corepack','/root/.cache/node/corepack'),('root-yarn','/root/.cache/yarn'),('apt-downloads','/var/cache/apt/archives'),('app-user-pip','/home/hiddenoasis/.cache/pip'),('app-user-npm','/home/hiddenoasis/.npm/_cacache')]
+            for label,base,suffixes in (
+                ('staff-source','/root/repos/hidden-oasis-staff-payroll',['apps/web/.next','apps/web/node_modules','.venv-api']),
+                ('operations-source','/root/repos/operations-command-center',['frontend/.next','frontend/node_modules','backend/.venv']),
+                ('accounting-source','/opt/accounting-program-online',['frontend/.next','frontend/node_modules','backend/.venv']),
+            ):
+                for suffix in suffixes:
+                    p=Path(base)/suffix
+                    ignored=subprocess.run(['git','-C',base,'check-ignore','-q',suffix],capture_output=True).returncode==0
+                    tracked=bool(cmd('git','-C',base,'ls-files','--',suffix).strip())
+                    if p.exists() and ignored and not tracked:cache.append((label+'-'+suffix,str(p)))
+            for label,path in cache:
+                p=Path(path)
+                if not p.exists() or p.is_symlink() or not p.is_dir():
+                    print('GENERATED_CACHE_ABSENT_OR_HELD',label,flush=True);continue
+                size=int(cmd('du','-x','-s','-B1',str(p)).split()[0])
+                print('GENERATED_CACHE_REVIEW_ONLY',label,size,'same_fs',p.stat().st_dev==dev,'active_refs',refs(p),flush=True)
+            u=shutil.disk_usage('/var/backups/hiddenoasis/accounting')
+            print('CURRENT_FREE_BYTES',u.free,'TOTAL_BYTES',u.total,flush=True)
+            PYOTHER
+            echo READ_ONLY_ALL_APP_CENSUS_COMPLETE=true
+            DIAG
