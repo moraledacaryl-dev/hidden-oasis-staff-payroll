@@ -1,0 +1,15 @@
+{
+  "target": "operations-reception-folio-stage-production",
+  "release_sha": "470a0faaefdea5150203b8da8a4023e29108b915",
+  "reviewed_candidate": "952df2dd8e11e94a8d1b60235ee42d143b962f5c",
+  "previous_operations_sha": "2f68c5a0ea72985c0647f7bb797eed07d43d9af6",
+  "owner_approved_release": true,
+  "feature_activation_authorized": false,
+  "financial_data_changes_authorized": false,
+  "staff_account_changes_authorized": false,
+  "configuration_changes_authorized": false,
+  "schema_revision": "0024_reception_cash_observation",
+  "previous_schema_revision": "0024_reception_cash_observation",
+  "same_schema_only": true,
+  "purpose": "User-requested exact code-only staging, known partial booking counts and optional folio receiver. Preserve all existing live panel flags and keep the new ledger-detail flags off."
+}
