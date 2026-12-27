@@ -1,0 +1,13 @@
+{
+  "target": "accounting-room-mirror-list-stage-production",
+  "release_sha": "47b2b4bf70f10b02684d37f2a74809ff4d8a38a7",
+  "reviewed_candidate": "5d79d2b71dff522fac0309c26976e9cd23a22afe",
+  "release_tree": "011e884a04c28550f8d2be5e5ca6fa8032146315",
+  "previous_accounting_sha": "7e71672bbb4c81000380ded4549d45e5b5974176",
+  "schema_revision": "0020_breakfast_preselection",
+  "owner_approved_release": true,
+  "feature_activation_authorized": false,
+  "financial_data_changes_authorized": false,
+  "staff_account_changes_authorized": false,
+  "configuration_changes_authorized": false
+}
