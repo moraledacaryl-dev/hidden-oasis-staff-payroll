@@ -1,0 +1,227 @@
+name: Protected Staff privacy-only same-schema release
+# Inert until a separate exact reviewed request is added.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/deploy-requests/staff-privacy-protected-20261227-v2.json'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  certify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {fetch-depth: 0}
+      - name: Certify exact approved Staff privacy scope and full candidate and main CI
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          repo=moraledacaryl-dev/hidden-oasis-staff-payroll
+          request=.github/deploy-requests/staff-privacy-protected-20261227-v2.json
+          workflow=.github/workflows/deploy-staff-privacy-protected-20261227-v2.yml
+          release=09d5fed466f27f7b30b4eabb967d906e5f23b7a5
+          reviewed=404caef4719e5cf00401409a756cc9db404f44f5
+          previous=1d62c678c475f104889f809b526a31a4e098ceaa
+          test "$(git diff --name-only "$BEFORE_SHA" "$RUN_SHA")" = "$request"
+          git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" | grep -Fx "$request" >/dev/null
+          git show "$BEFORE_SHA:$workflow" >/dev/null
+          jq -e --arg release "$release" --arg reviewed "$reviewed" --arg previous "$previous" '.target=="staff-privacy-production" and .release_sha==$release and .reviewed_candidate==$reviewed and .previous_staff_sha==$previous and .owner_approved_release==true and .feature_activation_authorized==false and .staff_account_changes_authorized==false and .financial_data_changes_authorized==false and .overtime_policy_changes_authorized==false and .same_schema_only==true and .schema_revision==8' "$request" >/dev/null
+          git merge-base --is-ancestor "$release" "$RUN_SHA"
+          test "$(git rev-parse "$release^{tree}")" = 53ca7d527a803fd7ce6202c8ed64681ff68fc38c
+          test "$(git rev-parse "$reviewed^{tree}")" = 53ca7d527a803fd7ce6202c8ed64681ff68fc38c
+          test "$(git diff --name-only 164717957335bed4c191dab85ae76776c74d61a9 "$release")" = "$(printf '%s\n' api/staff_published_portal.py apps/web/app/me/page.tsx apps/web/components/StaffSelfServicePanel.tsx tests/test_staff_portal_attendance_privacy.py)"
+          # Existing prior orchestration files are inert and already separately authorized;
+          # no other application runtime source, schema, auth or payroll code may differ.
+          test "$(git diff --name-only "$previous" "$release" -- . ':!.github')" = "$(printf '%s\n' api/staff_published_portal.py apps/web/app/me/page.tsx apps/web/components/StaffSelfServicePanel.tsx scripts/activate_reception_folio_details_20261227.py scripts/activate_reception_room_list_20261227.py tests/test_reception_room_activation_guard.py tests/test_staff_portal_attendance_privacy.py)"
+          # Pin the independently verified successful runs, not cancelled branch-creation duplicates.
+          gh api "repos/$repo/actions/runs/52113339090" | jq -e --arg sha "$reviewed" '.id==52113339090 and .name=="Verify" and .head_sha==$sha and .event=="pull_request" and .status=="completed" and .conclusion=="success"' >/dev/null
+          gh api "repos/$repo/actions/runs/52115839915" | jq -e --arg sha "$release" '.id==52115839915 and .name=="Verify" and .head_sha==$sha and .event=="push" and .head_branch=="main" and .status=="completed" and .conclusion=="success"' >/dev/null
+          echo EXACT_STAFF_PRIVACY_SCOPE_AND_MAIN_CI_CERTIFIED=true
+  deploy:
+    needs: certify
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 95
+    steps:
+      - name: Preserve current shared runtime, encrypted backup and fictional-only validation
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 85m
+          script: |
+            set -Eeuo pipefail
+            set +x
+            umask 077
+            helper="$(mktemp /tmp/staff-private-release.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'RELEASE'
+            #!/usr/bin/env bash
+            set -Eeuo pipefail
+            shopt -s inherit_errexit
+            set +x
+            umask 077
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            exec 199>/run/hiddenoasis-connected-workflows.release.lock
+            flock -w 60 199
+            exec 197>/run/lock/hiddenoasis-scoped-integrations.lock
+            flock -w 60 197
+            old=1d62c678c475f104889f809b526a31a4e098ceaa
+            new=09d5fed466f27f7b30b4eabb967d906e5f23b7a5
+            reviewed=404caef4719e5cf00401409a756cc9db404f44f5
+            repo=/root/repos/hidden-oasis-staff-payroll
+            runtime=/opt/hiddenoasis/staff-payroll
+            config=/etc/hiddenoasis/staff-payroll.env
+            state=/var/lib/hiddenoasis/staff-payroll/deployed-sha
+            test -d "$repo/.git" && test -d "$runtime/releases/$old" && test -f "$config" && test ! -L "$config"
+            test "$(stat -c '%U:%a' "$config")" = root:600
+            test -z "$(git -C "$repo" status --porcelain)"
+            set -a
+            source "$config"
+            set +a
+            test "${STAFF_PAYROLL_ENV:-}" = production
+            test -n "${STAFF_PAYROLL_BACKUP_KEY:-}"
+            [[ "${STAFF_PAYROLL_DB_PATH:-}" == /var/lib/hiddenoasis/staff-payroll/* ]]
+            [[ "${STAFF_UPLOAD_DIR:-}" == /var/lib/hiddenoasis/staff-payroll/* ]]
+            [[ "${STAFF_PAYROLL_BACKUP_DIR:-}" == /var/backups/hidden-oasis-staff-payroll/runtime* ]]
+            test -d "$STAFF_PAYROLL_BACKUP_DIR" && test ! -L "$STAFF_PAYROLL_BACKUP_DIR"
+            test -f "$STAFF_PAYROLL_DB_PATH" && test ! -L "$STAFF_PAYROLL_DB_PATH"
+            schema() {
+              /usr/bin/python3 - <<'PYSCHEMA'
+            import os,sqlite3
+            from pathlib import Path
+            path=Path(os.environ['STAFF_PAYROLL_DB_PATH'])
+            with sqlite3.connect(path.as_uri()+'?mode=ro',uri=True) as db:
+                db.execute('PRAGMA query_only=ON')
+                actual=tuple(row[0] for row in db.execute('SELECT version FROM schema_migrations ORDER BY version'))
+                assert actual==tuple(range(1,9)), 'STAFF_MIGRATION_LEDGER_CHANGED'
+                print('STAFF_SCHEMA_8_READ_ONLY_VERIFIED=true')
+            PYSCHEMA
+            }
+            health_guard() {
+              local expected="$1"
+              test "$(readlink -f "$runtime/current")" = "$runtime/releases/$expected" || return 1
+              test "$(cat "$state")" = "$expected" || return 1
+              test "$(readlink -f /opt/operations-command-center/current)" = /opt/operations-command-center/releases/8c2dc1f8408a5cfa4f64724c47a8caec210125d0 || return 1
+              test "$(readlink -f /opt/accounting-current)" = /opt/accounting-releases/3105e7affa13779bd02200b24e73ee11228d67a6 || return 1
+              test "$(git -C /opt/pos-cloud-online rev-parse HEAD)" = d68cc26b9648131562afd5a746b198164e8f4d5f || return 1
+              test "$(git -C /opt/inventory-procurement-online rev-parse HEAD)" = 2981f7f73160302638201df3f7574c234989f5aa || return 1
+              for unit in staff-payroll-api staff-payroll-web hiddenoasis-staff-integration-worker operations-backend operations-frontend accounting-backend accounting-frontend pos-backend pos-frontend hiddenoasis-inventory-backend; do
+                systemctl is-active --quiet "$unit" || return 1
+              done
+              for url in http://127.0.0.1:8001/health http://127.0.0.1:3001/login https://staff.hiddenoasis.app/login https://operations.hiddenoasis.app/api/readyz https://accounting.hiddenoasis.app/healthz https://pos.hiddenoasis.app/login https://inventory.hiddenoasis.app/api/v1/ready; do
+                curl -fLsS --max-time 20 -o /dev/null "$url" || return 1
+              done
+              schema || return 1
+              echo "STAFF_AND_OTHER_FOUR_RUNTIME_PINS_HEALTH_VERIFIED=true STAFF_SHA=$expected"
+            }
+            free_at() { df -B1 --output=avail "$1" | tail -n1 | tr -d ' '; }
+            health_guard "$old"
+            for path in "$runtime/releases" "$STAFF_PAYROLL_BACKUP_DIR" "$(dirname "$STAFF_PAYROLL_DB_PATH")" "$repo"; do
+              value="$(free_at "$path")"
+              [[ "$value" =~ ^[0-9]+$ ]] && test "$value" -ge 4294967296
+              echo "STAFF_CAPACITY_PRECHECK_BYTES=$value"
+            done
+            config_before="$(sha256sum "$config" /etc/hiddenoasis/operations.env /etc/hiddenoasis/accounting-backend.env /etc/hiddenoasis/pos-backend.env /etc/hiddenoasis/inventory-backend.env)"
+            git -C "$repo" fetch --no-tags origin main
+            git -C "$repo" merge-base --is-ancestor "$new" origin/main
+            test "$(git -C "$repo" rev-parse "$new^{tree}")" = "$(git -C "$repo" rev-parse "$reviewed^{tree}")"
+            test "$(git -C "$repo" rev-parse "$new^{tree}")" = 53ca7d527a803fd7ce6202c8ed64681ff68fc38c
+            git -C "$repo" diff --exit-code "$old" "$new" -- scripts/deploy_production.sh scripts/activate_staged_release.sh scripts/check_predeploy_disk_space.py scripts/schema_release_gate.py deployment core/db.py requirements-api.txt requirements-test.txt
+            git -C "$repo" switch --detach "$new"
+            test -z "$(git -C "$repo" status --porcelain)"
+            work="$(mktemp -d /tmp/staff-privacy-protected.XXXXXXXX)"
+            trap 'rm -rf "$work"' EXIT
+            touch "$work/pre-backup"
+            export STAFF_PRIVACY_TEST_TMP="$work/fictional-validation"
+            mkdir -m 700 "$STAFF_PRIVACY_TEST_TMP" "$STAFF_PRIVACY_TEST_TMP/uploads" "$STAFF_PRIVACY_TEST_TMP/backups"
+            # Canonical deploy remains unchanged in Git. The reviewed copy only
+            # redirects the existing full unittest subprocess to disposable
+            # paths and removes the live backup key from that subprocess.
+            /usr/bin/python3 - "$repo/scripts/deploy_production.sh" "$work/deploy-synthetic-tests.sh" <<'PYSAFE'
+            from pathlib import Path
+            import sys
+            source=Path(sys.argv[1]).read_text()
+            needle='  STAFF_PAYROLL_ENV=test '+chr(92)+'\n  "$SOURCE_PYTHON" -W error::UserWarning -m unittest discover -v'
+            assert source.count(needle)==1
+            isolated='  STAFF_PAYROLL_ENV=test '+chr(92)+'\n  STAFF_PAYROLL_DB_PATH="$STAFF_PRIVACY_TEST_TMP/fixture.sqlite" '+chr(92)+'\n  STAFF_UPLOAD_DIR="$STAFF_PRIVACY_TEST_TMP/uploads" '+chr(92)+'\n  STAFF_PAYROLL_BACKUP_DIR="$STAFF_PRIVACY_TEST_TMP/backups" '+chr(92)+'\n  "$SOURCE_PYTHON" -W error::UserWarning -m unittest discover -v'
+            clean=source.replace(needle,isolated)
+            keyline='  -u STAFF_PAYROLL_MFA_KEY '+chr(92)+'\n'
+            assert clean.count(keyline)==1
+            clean=clean.replace(keyline,keyline+'  -u STAFF_PAYROLL_BACKUP_KEY '+chr(92)+'\n')
+            Path(sys.argv[2]).write_text(clean)
+            print('CANONICAL_VALIDATION_TEST_DATABASE_AND_UPLOADS_ARE_FICTIONAL=true')
+            PYSAFE
+            bash -n "$work/deploy-synthetic-tests.sh"
+            chmod 700 "$work/deploy-synthetic-tests.sh"
+            # Keep all old immutable runtime copies; no runtime pruning requested.
+            rollback_if_switched() {
+              if [[ "$(readlink -f "$runtime/current")" == "$runtime/releases/$new" ]]; then
+                git -C "$repo" switch --detach "$old"
+                bash "$repo/scripts/activate_staged_release.sh"
+              fi
+              health_guard "$old"
+              echo STAFF_SAME_SCHEMA_ROLLBACK_VERIFIED=true
+            }
+            # Backup metadata and any worker warning details stay in a root-only
+            # server log. The protected Actions log prints only phase markers,
+            # fictional test counts and verified outcomes, never real records.
+            logdir=/var/log/hiddenoasis-staff-release
+            install -d -m 0700 -o root -g root "$logdir"
+            test -d "$logdir" && test ! -L "$logdir" && test "$(stat -c '%U:%a' "$logdir")" = root:700
+            private_log="$(mktemp "$logdir/privacy-${new:0:12}.XXXXXXXX.log")"
+            chmod 600 "$private_log"
+            print_safe_phases() {
+              grep -E '^(Checking free disk space before deployment writes|Creating pre-deploy database backup|Running source validation|Staging immutable runtime release|Activating staged release through canonical safe activator|Running post-activation acceptance checks|Deployment completed successfully through canonical staged activator|Ran [0-9]+ tests in [0-9.]+s|OK   schema migrations current through [0-9]+)' "$private_log" | sed -E 's@^Staging immutable runtime release: .*@Staging exact immutable Staff runtime release@' || true
+            }
+            if ! bash "$work/deploy-synthetic-tests.sh" >"$private_log" 2>&1; then
+              print_safe_phases
+              echo STAFF_CANONICAL_DEPLOYMENT_FAILED_PRIVATE_DIAGNOSTIC_RETAINED=true
+              rollback_if_switched
+              exit 1
+            fi
+            print_safe_phases
+            grep -Fx 'Deployment completed successfully through canonical staged activator.' "$private_log" >/dev/null
+            verify_after() {
+              health_guard "$new" || return 1
+              test "$config_before" = "$(sha256sum "$config" /etc/hiddenoasis/operations.env /etc/hiddenoasis/accounting-backend.env /etc/hiddenoasis/pos-backend.env /etc/hiddenoasis/inventory-backend.env)" || return 1
+              for f in api/staff_published_portal.py apps/web/app/me/page.tsx apps/web/components/StaffSelfServicePanel.tsx; do
+                test "$(git -C "$repo" show "$new:$f" | sha256sum | cut -d' ' -f1)" = "$(sha256sum "$runtime/releases/$new/$f" | cut -d' ' -f1)" || return 1
+              done
+              # Structural check only: never call a real employee portal or
+              # read actual staff punches. Full synthetic privacy tests ran in CI
+              # and the disposable deployment-test environment above.
+              grep -F 'data["attendance"] = []' "$runtime/releases/$new/api/staff_published_portal.py" >/dev/null || return 1
+              ! grep -Eq 'actual_in|actual_out|FROM time_logs' "$runtime/releases/$new/api/staff_published_portal.py" || return 1
+              ! grep -Eq 'actual_in|actual_out|attendance_status|absence_type|data\.attendance' "$runtime/releases/$new/apps/web/components/StaffSelfServicePanel.tsx" || return 1
+              /usr/bin/python3 - "$STAFF_PAYROLL_BACKUP_DIR" "$work/pre-backup" <<'PYBACKUP' || return 1
+            from pathlib import Path
+            import sys,stat
+            directory,marker=map(Path,sys.argv[1:])
+            for pattern in ('staff-payroll-*.sqlite.fernet','staff-payroll-package-*.zip.fernet'):
+                fresh=[p for p in directory.glob(pattern) if not p.is_symlink() and p.is_file() and p.stat().st_mtime_ns>=marker.stat().st_mtime_ns and p.stat().st_size>0 and stat.S_IMODE(p.stat().st_mode)==0o600]
+                assert fresh,'FRESH_ENCRYPTED_STAFF_BACKUP_MISSING'
+            print('FRESH_ENCRYPTED_STAFF_DATABASE_AND_PACKAGE_BACKUPS_PRESENT=true')
+            PYBACKUP
+              echo STAFF_PRIVACY_LIVE_CODE_ONLY_SYNTHETIC_VERIFICATION_PASS=true
+              echo "STAFF_CAPACITY_AFTER_BYTES=$(free_at "$runtime/releases")"
+            }
+            if ! verify_after; then
+              rollback_if_switched
+              exit 1
+            fi
+            echo "STAFF_PRIVACY_PROTECTED_RELEASE_PASS=$new"
+            RELEASE
+            chmod 700 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then bash "$helper"; else sudo -n bash "$helper"; fi
