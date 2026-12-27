@@ -212,6 +212,49 @@ async function inspectPage(session, role, route, viewport) {
     })()`,
   });
   const result = evaluation.result?.value || {};
+  // Keep exact route parity, active deep links and keyboard-accessible group controls.
+  let navigationCheck = null;
+  if (!viewport.mobile) {
+    const expectedRoutes = {"owner":["/","/schedule","/schedule/import","/schedule/requests","/attendance","/attendance/review","/staff","/performance-reviews","/hr","/cash-advances","/cutoff","/payroll","/payroll/benefits","/payroll/holidays","/payroll/runs","/payslips","/reports","/controls","/backup","/settings","/settings/security","/settings/password"],"supervisor":["/","/schedule","/schedule/import","/schedule/requests","/attendance","/attendance/review","/staff","/performance-reviews","/hr","/cash-advances","/cutoff","/payroll/benefits","/payslips","/reports/operations","/settings/security","/settings/password"],"payroll":["/","/schedule","/schedule/import","/schedule/requests","/staff","/hr","/cash-advances","/cutoff","/payroll","/payroll/benefits","/payroll/holidays","/payroll/runs","/payslips","/reports","/controls","/settings/security","/settings/password"],"staff":["/me","/settings/security","/settings/password"]}[role] || [];
+    const navEvaluation = await session.send("Runtime.evaluate", {
+      returnByValue: true,
+      expression: `(() => {
+        const nav = document.querySelector('nav[aria-label="Main navigation"]');
+        if (!nav) return { navigationPresent: false };
+        const expected = ${JSON.stringify(expectedRoutes)}.sort();
+        const links = [...nav.querySelectorAll("a[href]")];
+        const actual = links.map((link) => new URL(link.href).pathname).sort();
+        const active = links.find((link) => link.getAttribute("aria-current") === "page");
+        const candidates = expected.filter((href) => href === "/" ? location.pathname === "/" : location.pathname === href || location.pathname.startsWith(href + "/")).sort((a,b) => b.length - a.length);
+        const controls = [...nav.querySelectorAll("button[aria-controls][aria-expanded]")];
+        const collapsed = document.documentElement.hasAttribute("data-sidebar-collapsed");
+        const closedControl = controls.find((control) => control.getAttribute("aria-expanded") === "false");
+        return {
+          navigationPresent: true,
+          exactRouteParity: JSON.stringify(expected) === JSON.stringify(actual),
+          activeDeepLink: candidates.length ? Boolean(active && new URL(active.href).pathname === candidates[0] && active.getClientRects().length) : !active,
+          groupTargets: controls.every((control) => nav.contains(document.getElementById(control.getAttribute("aria-controls")))),
+          collapsedRailRetainsRoutes: !collapsed || links.every((link) => link.getClientRects().length > 0),
+          toggleTarget: !collapsed && closedControl ? closedControl.getAttribute("aria-controls") : null
+        };
+      })()`,
+    });
+    navigationCheck = navEvaluation.result?.value || { navigationPresent: false };
+    const target = navigationCheck.toggleTarget;
+    delete navigationCheck.toggleTarget;
+    if (target) {
+      await session.send("Runtime.evaluate", { expression: `document.querySelector('button[aria-controls="' + ${JSON.stringify(target)} + '"]').click()` });
+      await delay(150);
+      const opened = await session.send("Runtime.evaluate", { returnByValue: true, expression: `(() => {
+        const id = ${JSON.stringify(target)};
+        return document.querySelector('button[aria-controls="' + id + '"]').getAttribute("aria-expanded") === "true" &&
+          [...document.getElementById(id).querySelectorAll("a")].every((a) => a.getClientRects().length > 0);
+      })()` });
+      navigationCheck.togglesOpen = opened.result?.value === true;
+      await session.send("Runtime.evaluate", { expression: `document.querySelector('button[aria-controls="' + ${JSON.stringify(target)} + '"]').click()` });
+      await delay(150);
+    }
+  }
   // This informational badge describes an unsaved preview, not a failed save.
   const failureText = (result.text || "").replace(/Preview · not saved/g, "Preview");
   const matchedFailureText = visibleFailurePatterns.find((pattern) => pattern.test(failureText))?.toString() || null;
@@ -496,6 +539,7 @@ async function inspectPage(session, role, route, viewport) {
     impersonationWorkflow,
     interactiveSurface,
     benefitsDetails,
+    navigationCheck,
     ok: result.href?.startsWith(`${baseUrl}${route}`) &&
       !result.pageOverflow &&
       !result.hasNextError &&
@@ -504,6 +548,7 @@ async function inspectPage(session, role, route, viewport) {
       (result.scheduleClippingProblems || []).length === 0 &&
       !matchedFailureText &&
       accountingQueueCheck && hoursPrivacyCheck &&
+      (!navigationCheck || Object.values(navigationCheck).every(Boolean)) &&
       (!benefitsDetails || (benefitsDetails.open && benefitsDetails.fitsWidth && benefitsDetails.hasContributions && benefitsDetails.canRecord === (role !== "supervisor"))) &&
       (!scheduleDropPrompt || (
         scheduleDropPrompt.dispatched &&
@@ -599,6 +644,7 @@ if (failures.length) {
     if (failure.scheduleDropPrompt) console.error(`Move/copy prompt problem on ${failure.role} ${failure.viewport} ${failure.route}: ${JSON.stringify(failure.scheduleDropPrompt)}`);
     if (failure.interactiveSurface) console.error(`Interactive surface problem on ${failure.role} ${failure.viewport} ${failure.route}: ${JSON.stringify(failure.interactiveSurface)}`);
     if (failure.cutoffWorkflow) console.error(`Payroll cutoff problem on ${failure.role} ${failure.viewport} ${failure.route}: ${JSON.stringify(failure.cutoffWorkflow)}`);
+    if (failure.navigationCheck) console.error(`Sidebar route parity problem on ${failure.role} ${failure.viewport} ${failure.route}: ${JSON.stringify(failure.navigationCheck)}`);
     if (failure.impersonationWorkflow) console.error(`Owner view-as problem on ${failure.role} ${failure.viewport} ${failure.route}: ${JSON.stringify(failure.impersonationWorkflow)}`);
   }
   console.error(`Browser smoke failed on ${failures.length} page(s).`);
