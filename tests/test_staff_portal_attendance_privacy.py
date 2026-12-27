@@ -10,6 +10,7 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 from api import server, staff_published_portal, staff_self_service, my_payroll
+from api.cash_advance_service import ensure_schema as ensure_cash_schema
 from api.hr_records import ensure_schema as ensure_hr_schema
 from api.schedule_publication import ensure_schema as ensure_publication_schema
 from core.db import get_conn, init_db, now_iso
@@ -23,6 +24,7 @@ class StaffPortalAttendancePrivacyTests(unittest.TestCase):
         with get_conn(self.path) as conn:
             init_db(conn)
             ensure_hr_schema(conn)
+            ensure_cash_schema(conn)
             ensure_publication_schema(conn)
             staff_self_service.ensure_schema(conn)
             stamp = now_iso()
