@@ -1,0 +1,89 @@
+name: Protected read-only Accounting room old manifest verification
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/read-only-accounting-room-old-manifest-20261227.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hiddenoasis-connected-workflows-production-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - name: Read exact release preflight assertions separately
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT || '22' }}
+          command_timeout: 8m
+          script: |
+            set -euo pipefail
+            set +x
+            umask 077
+            helper="$(mktemp /tmp/room-stage-preflight.XXXXXXXX)"
+            trap 'rm -f "$helper"' EXIT
+            cat > "$helper" <<'CHECK'
+            #!/usr/bin/env bash
+            set -euo pipefail
+            old=7e71672bbb4c81000380ded4549d45e5b5974176
+            olddir="/opt/accounting-releases/$old"
+            test "$(readlink -f /opt/accounting-current)" = "$olddir"
+            oldenv="$(/usr/bin/python3 - <<'PYOLDENV'
+            from pathlib import Path
+            import hashlib,json,os,re,stat,subprocess
+            def private(p, directory=False):
+                s=p.lstat()
+                assert s.st_uid==0 and not stat.S_IMODE(s.st_mode)&0o027
+                assert stat.S_ISDIR(s.st_mode) if directory else stat.S_ISREG(s.st_mode)
+                return p
+            def sha(data): return hashlib.sha256(data).hexdigest()
+            root=private(Path('/var/backups/hiddenoasis/reception-readonly-activation'),True)
+            manifest=Path('/opt/accounting-releases/7e71672bbb4c81000380ded4549d45e5b5974176/.release-manifest')
+            m=dict(line.split('=',1) for line in manifest.read_text().splitlines() if '=' in line)
+            current=private(Path('/etc/hiddenoasis/accounting-backend.env')).read_bytes()
+            frontend=Path('/etc/hiddenoasis/accounting-frontend.env').read_bytes()
+            assert sha(frontend)==m['frontend_env_sha256']
+            assert sha(current)!=m['backend_env_sha256']
+            pid=int(subprocess.check_output(['systemctl','show','accounting-backend.service','--property=MainPID','--value'],text=True))
+            assert pid>0
+            env=dict(i.split(b'=',1) for i in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in i)
+            names=[b'ACCOUNTING_RECEPTION_DRAWER_SUMMARY_ENABLED',b'ACCOUNTING_RECEPTION_CASH_KEY',b'ACCOUNTING_RECEPTION_CASH_ACCOUNT_ID',b'ACCOUNTING_RECEPTION_CASH_ACCOUNT_CODE',b'ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_ENABLED',b'ACCOUNTING_RECEPTION_BOOKINGS_PROPERTY_ID',b'ACCOUNTING_RECEPTION_BOOKINGS_EVIDENCE_KEY']
+            assert env[names[0]]==b'true' and env[names[3]]==b'DRW-RECEPTION' and env[names[4]]==b'true' and env[names[5]]==b'253718'
+            assert re.fullmatch(rb'[1-9][0-9]*',env[names[2]]) and len(env[names[1]])>=32 and len(env[names[6]])>=32 and env[names[1]]!=env[names[6]]
+            assert all(v.isascii() and b"'" not in v and b'\n' not in v and b'\r' not in v for v in (env[n] for n in names))
+            suffix=b"\n# Owner-approved restricted Reception read-only panel activation\n"+b"".join(n+b"='"+env[n]+b"'\n" for n in names)
+            matches=[]
+            for d in root.glob('activation-*'):
+                try:
+                    private(d,True)
+                    p=private(d/'accounting.original')
+                    j=json.loads(private(d/'journal.json').read_text())
+                    old=p.read_bytes()
+                    assert j['state']=='activated_and_verified'
+                    assert j['files']['accounting']['path']=='/etc/hiddenoasis/accounting-backend.env'
+                    assert sha(old)==j['files']['accounting']['sha256']==m['backend_env_sha256']
+                    assert current==old+suffix
+                    matches.append(p)
+                except (AssertionError,FileNotFoundError,KeyError,ValueError,TypeError): continue
+            assert len(matches)==1
+            print(matches[0])
+            PYOLDENV
+            )"
+            test -n "$oldenv"
+            echo "CURRENT_BACKEND_ENV_DIFFERS_ONLY_BY_VERIFIED_PRIOR_RECEPTION_ACTIVATION=true"
+            BACKEND_ENV="$oldenv" bash "$olddir/scripts/release/verify-release.sh" "$old"
+            echo "OLD_RELEASE_VERIFIED_WITH_ORIGINAL_MANIFEST_CONFIG=true"
+            CHECK
+            chmod 0600 "$helper"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              flock -n /run/hiddenoasis-connected-workflows.release.lock /bin/bash "$helper"
+            else
+              sudo -n flock -n /run/hiddenoasis-connected-workflows.release.lock /bin/bash "$helper"
+            fi
