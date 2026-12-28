@@ -120,6 +120,17 @@ class OvertimeRequestIsolationTests(unittest.TestCase):
             ot.decide_overtime(item["id"],ot.OvertimeDecision(decision="Approved",reason="Own request"),reviewer,None)
         self.assertEqual(own.exception.status_code,403)
 
+    def test_separated_employee_approval_is_held(self):
+        item=self.submit()
+        with get_conn(self.path) as conn:
+            conn.execute("UPDATE employees SET status='Resigned' WHERE id=?",(self.employees[0],))
+            conn.commit()
+        with self.assertRaises(HTTPException) as separated:
+            ot.decide_overtime(item["id"],ot.OvertimeDecision(decision="Approved",reason="Review"),self.owner,None)
+        self.assertEqual(separated.exception.status_code,409)
+        result=ot.decide_overtime(item["id"],ot.OvertimeDecision(decision="Rejected",reason="Employee separated"),self.owner,None)
+        self.assertEqual(result["item"]["status"],"Rejected")
+
 
 if __name__ == "__main__":
     unittest.main()
