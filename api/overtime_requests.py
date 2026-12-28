@@ -1,6 +1,7 @@
 """Overtime request authorization only; never writes attendance or payroll."""
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any
 
@@ -110,7 +111,7 @@ def _audit(conn, request_id, user_id, state, reason=None):
 @router.get("/me/overtime-requests")
 def list_my_overtime(user: dict[str, Any] = Depends(current_user_from_token),
                      x_api_key: str | None = Header(default=None, alias="X-API-Key")):
-    with get_conn(DB_PATH) as conn:
+    with closing(get_conn(DB_PATH)) as conn, conn:
         _actor(conn, user, {"staff"}, x_api_key)
         employee_id = employee_for_user(conn, user)["id"]
         rows = fetchall(conn, "SELECT * FROM overtime_requests WHERE employee_id=? ORDER BY id DESC LIMIT 100", (employee_id,))
@@ -123,7 +124,7 @@ def submit_overtime(payload: OvertimeRequest, user: dict[str, Any] = Depends(cur
     reason = payload.reason.strip()
     if len(reason) < 3:
         raise HTTPException(422, "Enter an overtime reason.")
-    with get_conn(DB_PATH) as conn:
+    with closing(get_conn(DB_PATH)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         actor = _actor(conn, user, {"staff"}, x_api_key, write=True)
         employee_id = employee_for_user(conn, user)["id"]
@@ -149,7 +150,7 @@ def submit_overtime(payload: OvertimeRequest, user: dict[str, Any] = Depends(cur
 @router.post("/me/overtime-requests/{request_id}/withdraw")
 def withdraw_overtime(request_id: int, user: dict[str, Any] = Depends(current_user_from_token),
                       x_api_key: str | None = Header(default=None, alias="X-API-Key")):
-    with get_conn(DB_PATH) as conn:
+    with closing(get_conn(DB_PATH)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         actor = _actor(conn, user, {"staff"}, x_api_key, write=True)
         employee_id = employee_for_user(conn, user)["id"]
@@ -168,7 +169,7 @@ def withdraw_overtime(request_id: int, user: dict[str, Any] = Depends(current_us
 @router.get("/schedule/overtime-requests")
 def review_queue(user: dict[str, Any] = Depends(current_user_from_token),
                  x_api_key: str | None = Header(default=None, alias="X-API-Key")):
-    with get_conn(DB_PATH) as conn:
+    with closing(get_conn(DB_PATH)) as conn, conn:
         _actor(conn, user, {"owner", "supervisor"}, x_api_key)
         rows = fetchall(conn, """SELECT r.*, e.full_name AS employee_name, e.department FROM overtime_requests r
             JOIN employees e ON e.id=r.employee_id ORDER BY CASE WHEN r.status='Pending' THEN 0 ELSE 1 END, r.id DESC LIMIT 200""")
@@ -181,7 +182,7 @@ def decide_overtime(request_id: int, payload: OvertimeDecision, user: dict[str, 
     reason = payload.reason.strip()
     if len(reason) < 3:
         raise HTTPException(422, "Enter a decision reason.")
-    with get_conn(DB_PATH) as conn:
+    with closing(get_conn(DB_PATH)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         actor = _actor(conn, user, {"owner", "supervisor"}, x_api_key, write=True)
         row = fetchone(conn, "SELECT * FROM overtime_requests WHERE id=?", (request_id,))
