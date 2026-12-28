@@ -33,6 +33,19 @@ export async function POST(request: Request) {
   } else if (body.operation === "leave_request") {
     path = "/api/v1/me/leave-requests";
     payload = Object.fromEntries(Object.entries(body).filter(([key]) => key !== "operation"));
+  } else if (body.operation === "overtime_list" || body.operation === "overtime_review_list") {
+    path = body.operation === "overtime_list" ? "/api/v1/me/overtime-requests" : "/api/v1/schedule/overtime-requests";
+    method = "GET";
+    payload = null;
+  } else if (body.operation === "overtime_submit") {
+    path = "/api/v1/me/overtime-requests";
+    payload = { shift_id: body.shift_id, minutes: body.minutes, reason: body.reason, request_key: body.request_key };
+  } else if (body.operation === "overtime_withdraw") {
+    path = `/api/v1/me/overtime-requests/${Number(body.request_id)}/withdraw`;
+    payload = {};
+  } else if (body.operation === "overtime_decide") {
+    path = `/api/v1/schedule/overtime-requests/${Number(body.request_id)}/decision`;
+    payload = { decision: body.decision, reason: body.reason };
   } else if (body.operation === "withdraw_leave_request") {
     path = `/api/v1/me/leave-requests/${Number(body.request_id)}/withdraw`;
     payload = {};

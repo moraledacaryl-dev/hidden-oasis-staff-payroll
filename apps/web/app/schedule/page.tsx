@@ -1,3 +1,4 @@
+import { OvertimeRequestPanel } from "@/components/OvertimeRequestPanel";
 import { MobileSection } from "@/components/MobileSection";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -149,6 +150,8 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
           <div><span className="eyebrow">Operations</span><h1>Weekly schedule</h1><p>Open an employee’s day to review shifts, leave, rest days, and actual attendance.</p></div>
           <div className={styles.headingActions}><ScheduleAddShiftButton /></div>
         </header>
+
+        {(session.role_key === "owner" || session.role_key === "supervisor") && <OvertimeRequestPanel reviewer />}
 
         <MobileSection title="Week tools" description="Summary, filters, copying, and publishing"><section className={styles.kpiGrid}>
           <Kpi icon={<CalendarDays size={18} />} label="Week" value={weekLabel(week.week_start, week.week_end)} foot={`${week.week_start} to ${week.week_end}`} />

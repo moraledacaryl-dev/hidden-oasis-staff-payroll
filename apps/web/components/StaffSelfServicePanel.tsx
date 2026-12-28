@@ -1,4 +1,5 @@
 "use client";
+import { OvertimeRequestPanel } from "@/components/OvertimeRequestPanel";
 import { MobileSection } from "@/components/MobileSection";
 
 import { clientRequest } from "@/lib/client-request";
@@ -132,6 +133,8 @@ export function StaffSelfServicePanel() {
           onChanged={load}
         />
       </section>
+
+      <OvertimeRequestPanel shifts={data.schedule || []} />
 
       <MobileSection title="Leave balances & request" description="Check your balance or request time off"><section className="staff-two-col" id="my-leave">
         <article className="staff-section">

@@ -71,6 +71,7 @@ from api.staff_attachment_security import ensure_attachment_schema
 from api.staff_attachment_security import router as staff_attachment_router
 from api.staff_published_portal import router as staff_published_portal_router
 from api.staff_self_service import router as staff_self_service_router
+from api.overtime_requests import ensure_schema as ensure_overtime_request_schema, router as overtime_requests_router
 from api.statutory_settlements import ensure_statutory_settlement_schema, router as statutory_settlements_router
 from api.statutory_agency_remittances import ensure_schema as ensure_agency_remittance_schema, router as agency_remittances_router
 from api.users import router as users_router
@@ -132,6 +133,7 @@ def initialize_runtime() -> None:
         ensure_schedule_schema(conn)
         # Published schedule reads must never be first-writer schema operations.
         ensure_publication_schema(conn)
+        ensure_overtime_request_schema(conn)
         # Performance review/list reads are also pure read surfaces. Initialize
         # both annual review and performance-log schema before accepting traffic.
         ensure_performance_review_schema(conn)
@@ -304,6 +306,7 @@ ROUTERS = (
     schedule_publication_router,
     schedule_canonical_runtime_router,
     staff_published_portal_router,
+    overtime_requests_router,
     attendance_compliance_router,
     attendance_template_import_router,
     attendance_template_split_shift_router,
