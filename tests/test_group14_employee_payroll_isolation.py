@@ -65,7 +65,7 @@ class Group14EmployeePayrollIsolationTests(unittest.TestCase):
                 conn.commit()
 
     def payroll(self, user_id: int, *, forged_employee_id: int | None = None):
-        user = {"id": user_id, "role_key": "staff"}
+        user = {"id": user_id, "role_key": "staff", "session_version": 1}
         if forged_employee_id is not None:
             user["employee_id"] = forged_employee_id
         with patch.dict(os.environ, {"STAFF_PAYROLL_ENV": "test", "STAFF_PAYROLL_API_KEY": ""}):
@@ -100,7 +100,7 @@ class Group14EmployeePayrollIsolationTests(unittest.TestCase):
                 self.assertEqual(payroll_denied.exception.status_code, 403)
                 with get_conn(self.path) as conn:
                     with self.assertRaises(HTTPException) as self_service_denied:
-                        employee_for_user(conn, {"id": self.user_ids[0], "role_key": "staff"})
+                        employee_for_user(conn, {"id": self.user_ids[0], "role_key": "staff", "session_version": 1})
                 self.assertEqual(self_service_denied.exception.status_code, 403)
 
         with get_conn(self.path) as conn:
