@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from api.security import current_user_from_token, require_api_key, role_to_key
 from api.staff_self_service import employee_for_user
+from core.active_employee_status import is_active_employee_status
 from core.db import DB_PATH, fetchall, fetchone, get_conn
 
 router = APIRouter(prefix="/api/v1")
@@ -195,6 +196,9 @@ def decide_overtime(request_id: int, payload: OvertimeDecision, user: dict[str, 
         if row["status"] != "Pending":
             raise HTTPException(409, "This request already has a decision.")
         if payload.decision == "Approved":
+            employee = fetchone(conn, "SELECT status FROM employees WHERE id=?", (row["employee_id"],))
+            if not employee or not is_active_employee_status(employee.get("status")):
+                raise HTTPException(409, "The employee is no longer active. Reject this request.")
             shift = _published_shift(conn, row["shift_id"], row["employee_id"])
             if not shift or (shift["shift_date"], shift["start_time"], shift["end_time"]) != (row["shift_date"], row["scheduled_start"], row["scheduled_end"]):
                 raise HTTPException(409, "The published shift changed. Reject this request and ask staff to submit a new one.")
