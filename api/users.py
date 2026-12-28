@@ -341,6 +341,8 @@ def set_user_employee(
     owner = require_owner(authorization, x_api_key)
     conn = get_conn(DB_PATH)
     try:
+        # Serialize owner link validation and revocation in one transaction.
+        conn.execute("BEGIN IMMEDIATE")
         row = fetchone(conn, "SELECT * FROM app_users WHERE id=?", (user_id,))
         if not row:
             raise HTTPException(status_code=404, detail="User not found.")
@@ -351,15 +353,19 @@ def set_user_employee(
             duplicate = fetchone(conn, "SELECT id FROM app_users WHERE employee_id=? AND id<>?", (employee_id, user_id))
             if duplicate:
                 raise HTTPException(status_code=409, detail="That employee already has an account.")
-        conn.execute("UPDATE app_users SET employee_id=? WHERE id=?", (employee_id, user_id))
-        log_audit(
-            conn,
-            actor=owner.get("display_name"),
-            action="Employee account link changed",
-            table_name="app_users",
-            record_id=user_id,
-            details={"employee_id": employee_id},
-        )
+        if row.get("employee_id") != employee_id:
+            conn.execute(
+                "UPDATE app_users SET employee_id=?, session_version=COALESCE(session_version,1)+1 WHERE id=?",
+                (employee_id, user_id),
+            )
+            log_audit(
+                conn,
+                actor=owner.get("display_name"),
+                action="Employee account link changed",
+                table_name="app_users",
+                record_id=user_id,
+                details={"previous_employee_id": row.get("employee_id"), "employee_id": employee_id},
+            )
         conn.commit()
         updated = fetchone(
             conn,
