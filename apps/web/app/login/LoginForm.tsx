@@ -5,7 +5,7 @@ import { clientRequest } from "@/lib/client-request";
 import { useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { LogIn } from "lucide-react";
-import { defaultPathForRole } from "@/lib/session-client";
+import { postLoginDestination } from "@/lib/session-client";
 import type { RoleKey } from "@/lib/types";
 
 type SecondFactorMode = "authenticator" | "recovery";
@@ -53,12 +53,8 @@ export function LoginForm() {
     const data = await response.json().catch(() => null);
     if (!data?.user) { setBusy(false); setError("The server response could not be read. Please try again."); return; }
     const actualRole = (data.user?.role_key || "staff") as RoleKey;
-    const safeNext = next && next.startsWith("/") && !next.startsWith("//") ? next : null;
-    const destination = data.user?.password_change_required
-      ? "/settings/password"
-      : data.user?.mfa_setup_required
-      ? "/settings/security"
-      : safeNext || defaultPathForRole(actualRole);
+    const destination = postLoginDestination(actualRole, next,
+      Boolean(data.user?.password_change_required), Boolean(data.user?.mfa_setup_required));
     router.push(destination);
     router.refresh();
   }

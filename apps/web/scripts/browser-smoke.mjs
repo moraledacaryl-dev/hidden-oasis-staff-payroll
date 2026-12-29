@@ -230,6 +230,39 @@ async function inspectPage(session, role, route, viewport) {
         result.text?.includes("Show all advances")
       )
     : true;
+  let staffQuickNavigation = null;
+  if (role === "staff" && route === "/me") {
+    const targets = ["my-schedule", "my-requests", "overtime-requests", "my-leave", "my-attendance", "my-payslips", "my-cash-advances", "my-hr-records"];
+    staffQuickNavigation = [];
+    for (const target of targets) {
+      const clicked = await session.send("Runtime.evaluate", {
+        returnByValue: true,
+        expression: `(() => {
+          const link = document.querySelector('.staff-quick-grid a[href="#${target}"]');
+          if (!link || !document.getElementById("${target}")) return false;
+          link.click();
+          return true;
+        })()`,
+      });
+      await delay(200);
+      const check = await session.send("Runtime.evaluate", {
+        returnByValue: true,
+        expression: `(() => {
+          const target = document.getElementById("${target}");
+          const rect = target?.getBoundingClientRect();
+          return {
+            target: "${target}",
+            clicked: ${Boolean(clicked.result?.value)},
+            hashMatches: location.hash === "#${target}",
+            visible: Boolean(rect && rect.width > 0 && rect.height > 0),
+            noPageOverflow: document.documentElement.scrollWidth <= innerWidth + 1,
+          };
+        })()`,
+      });
+      staffQuickNavigation.push(check.result?.value || {});
+    }
+    await session.send("Runtime.evaluate", { expression: "history.replaceState(null, '', location.pathname); window.scrollTo(0, 0);" });
+  }
   let scheduleDropPrompt = null;
   if (role === "owner" && route === "/schedule") {
     const dragStartEvaluation = await session.send("Runtime.evaluate", {
@@ -481,6 +514,7 @@ async function inspectPage(session, role, route, viewport) {
     matchedFailureText,
     accountingQueueCheck,
     scheduleDropPrompt,
+    staffQuickNavigation,
     cutoffWorkflow,
     impersonationWorkflow,
     interactiveSurface,
@@ -493,6 +527,7 @@ async function inspectPage(session, role, route, viewport) {
       (result.scheduleClippingProblems || []).length === 0 &&
       !matchedFailureText &&
       accountingQueueCheck &&
+      (!staffQuickNavigation || staffQuickNavigation.every(item => item.clicked && item.hashMatches && item.visible && item.noPageOverflow)) &&
       (!benefitsDetails || (benefitsDetails.open && benefitsDetails.fitsWidth && benefitsDetails.hasContributions && benefitsDetails.canRecord === (role !== "supervisor"))) &&
       (!scheduleDropPrompt || (
         scheduleDropPrompt.dispatched &&
@@ -583,6 +618,7 @@ if (failures.length) {
     if ((failure.criticalClippingProblems || []).length) console.error(`Critical text clipping on ${failure.role} ${failure.viewport} ${failure.route}: ${JSON.stringify(failure.criticalClippingProblems)}`);
     if ((failure.scheduleClippingProblems || []).length) console.error(`Clipped schedule text on ${failure.role} ${failure.viewport} ${failure.route}: ${JSON.stringify(failure.scheduleClippingProblems)}`);
     if (failure.matchedFailureText) console.error(`Visible failure text on ${failure.role} ${failure.viewport} ${failure.route}: ${failure.matchedFailureText}`);
+    if (failure.staffQuickNavigation?.some(item => !item.clicked || !item.hashMatches || !item.visible || !item.noPageOverflow)) console.error(`Staff shortcut problem on ${failure.viewport}: ${JSON.stringify(failure.staffQuickNavigation)}`);
     if (failure.scheduleDropPrompt) console.error(`Move/copy prompt problem on ${failure.role} ${failure.viewport} ${failure.route}: ${JSON.stringify(failure.scheduleDropPrompt)}`);
     if (failure.interactiveSurface) console.error(`Interactive surface problem on ${failure.role} ${failure.viewport} ${failure.route}: ${JSON.stringify(failure.interactiveSurface)}`);
     if (failure.cutoffWorkflow) console.error(`Payroll cutoff problem on ${failure.role} ${failure.viewport} ${failure.route}: ${JSON.stringify(failure.cutoffWorkflow)}`);
