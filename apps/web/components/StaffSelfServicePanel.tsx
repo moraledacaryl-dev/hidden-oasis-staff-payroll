@@ -43,7 +43,7 @@ function statusTone(status: string): "ok" | "warning" | "danger" {
   return "danger";
 }
 
-export function StaffSelfServicePanel() {
+export function StaffSelfServicePanel({ actorId, readOnly }: { actorId: number; readOnly: boolean }) {
   const [data, setData] = useState<SelfServiceData | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -134,7 +134,7 @@ export function StaffSelfServicePanel() {
         />
       </section>
 
-      <OvertimeRequestPanel shifts={data.schedule || []} />
+      <OvertimeRequestPanel readOnly={readOnly} actorId={actorId} employeeId={data.employee.id} shifts={data.schedule || []} />
 
       <MobileSection title="Leave balances & request" description="Check your balance or request time off"><section className="staff-two-col" id="my-leave">
         <article className="staff-section">

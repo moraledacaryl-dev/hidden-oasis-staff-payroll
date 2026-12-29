@@ -116,9 +116,26 @@ class OvertimeRequestIsolationTests(unittest.TestCase):
             conn.execute("UPDATE app_users SET role='General Manager',session_version=2 WHERE id=?",(self.users[0]["id"],))
             conn.commit()
         reviewer={**self.users[0],"role_key":"supervisor","session_version":2}
+        queued = ot.review_queue(reviewer, None)["items"][0]
+        self.assertFalse(queued["independent_reviewer"])
+        self.assertNotIn("submitted_by_user_id", queued)
+        self.assertTrue(ot.review_queue(self.owner, None)["items"][0]["independent_reviewer"])
         with self.assertRaises(HTTPException) as own:
             ot.decide_overtime(item["id"],ot.OvertimeDecision(decision="Approved",reason="Own request"),reviewer,None)
         self.assertEqual(own.exception.status_code,403)
+
+    def test_another_login_for_same_employee_is_not_independent(self):
+        item = self.submit()
+        with get_conn(self.path) as conn:
+            conn.execute("UPDATE app_users SET employee_id=? WHERE id=?", (self.employees[0], self.owner["id"]))
+            conn.commit()
+        self.assertFalse(ot.review_queue(self.owner, None)["items"][0]["independent_reviewer"])
+        with self.assertRaises(HTTPException) as own:
+            ot.decide_overtime(item["id"], ot.OvertimeDecision(decision="Rejected", reason="Own request"), self.owner, None)
+        self.assertEqual(own.exception.status_code, 403)
+        current = ot.list_my_overtime(self.users[0], None)["items"][0]
+        self.assertEqual(current["status"], "Pending")
+        self.assertNotIn("independent_reviewer", current)
 
     def test_separated_employee_approval_is_held(self):
         item=self.submit()
