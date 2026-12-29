@@ -190,3 +190,48 @@ test("browser navigation updates the displayed day without stale local state", a
   assert.equal(app.selectedDay, "2026-12-31");
   await app.close();
 });
+
+test("overtime route checks the current account and employee before forwarding a review", async () => {
+  const source = readFileSync(path.join(root, "app/api/schedule/shifts/route.ts"), "utf8");
+  const { outputText } = ts.transpileModule(source, { compilerOptions: {
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
+  } });
+  let session = { id: 19, employee_id: 8, role_key: "supervisor" };
+  const calls = [];
+  const modules = {
+    "@/lib/backend": { apiBaseUrl: () => "https://fictional.invalid", backendHeaders: async () => ({}) },
+    "@/lib/session": { currentSession: async () => session },
+    "next/server": { NextResponse: Response },
+  };
+  const route = {};
+  vm.runInNewContext(outputText, {
+    exports: route, require: name => modules[name],
+    fetch: async (url, init) => {
+      calls.push({ url, method: init.method, body: init.body });
+      return Response.json({ ok: true, items: [] });
+    },
+  });
+  const post = (operation) => route.POST({
+    headers: new Headers(), json: async () => ({
+      operation, expected_actor_id: 19, expected_employee_id: 8, request_id: 42,
+      decision: "Rejected", reason: "Published shift changed",
+    }),
+  });
+  for (const [change, status] of [
+    [{ id: 20 }, 409], [{ employee_id: 9 }, 409], [{ role_key: "payroll" }, 403],
+    [{ role_key: "staff" }, 403], [{ is_impersonating: 1 }, 403],
+  ]) {
+    const original = session;
+    session = { ...original, ...change };
+    assert.equal((await post("overtime_decide")).status, status);
+    session = original;
+  }
+  assert.equal(calls.length, 0);
+  assert.equal((await post("overtime_review_list")).status, 200);
+  assert.equal((await post("overtime_decide")).status, 200);
+  assert.deepEqual(calls, [
+    { url: "https://fictional.invalid/api/v1/schedule/overtime-requests", method: "GET", body: undefined },
+    { url: "https://fictional.invalid/api/v1/schedule/overtime-requests/42/decision", method: "POST",
+      body: JSON.stringify({ decision: "Rejected", reason: "Published shift changed" }) },
+  ]);
+});

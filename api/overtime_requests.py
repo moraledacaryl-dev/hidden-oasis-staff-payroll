@@ -167,14 +167,21 @@ def withdraw_overtime(request_id: int, user: dict[str, Any] = Depends(current_us
         return {"ok": True, "item": _public(fetchone(conn, "SELECT * FROM overtime_requests WHERE id=?", (request_id,)))}
 
 
+def _independent_reviewer(actor, row):
+    return actor["id"] != row["submitted_by_user_id"] and actor.get("employee_id") != row["employee_id"]
+
+
 @router.get("/schedule/overtime-requests")
 def review_queue(user: dict[str, Any] = Depends(current_user_from_token),
                  x_api_key: str | None = Header(default=None, alias="X-API-Key")):
     with closing(get_conn(DB_PATH)) as conn, conn:
-        _actor(conn, user, {"owner", "supervisor"}, x_api_key)
+        actor = _actor(conn, user, {"owner", "supervisor"}, x_api_key)
         rows = fetchall(conn, """SELECT r.*, e.full_name AS employee_name, e.department FROM overtime_requests r
             JOIN employees e ON e.id=r.employee_id ORDER BY CASE WHEN r.status='Pending' THEN 0 ELSE 1 END, r.id DESC LIMIT 200""")
-        return {"ok": True, "items": [_public(row, reviewer=True) for row in rows]}
+        return {"ok": True, "items": [
+            {**_public(row, reviewer=True), "independent_reviewer": _independent_reviewer(actor, row)}
+            for row in rows
+        ]}
 
 
 @router.post("/schedule/overtime-requests/{request_id}/decision")
@@ -189,7 +196,7 @@ def decide_overtime(request_id: int, payload: OvertimeDecision, user: dict[str, 
         row = fetchone(conn, "SELECT * FROM overtime_requests WHERE id=?", (request_id,))
         if not row:
             raise HTTPException(404, "Request not found.")
-        if actor["id"] == row["submitted_by_user_id"] or actor.get("employee_id") == row["employee_id"]:
+        if not _independent_reviewer(actor, row):
             raise HTTPException(403, "An independent reviewer must decide your request.")
         if row["status"] == payload.decision and row["reviewed_by_user_id"] == actor["id"] and row["decision_reason"] == reason:
             return {"ok": True, "item": _public(row)}

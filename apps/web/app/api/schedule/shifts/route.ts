@@ -1,4 +1,5 @@
 import { apiBaseUrl, backendHeaders } from "@/lib/backend";
+import { currentSession } from "@/lib/session";
 import { NextResponse } from "next/server";
 
 export async function GET() {
@@ -23,6 +24,16 @@ export async function POST(request: Request) {
   }
 
   const body = await request.json();
+  if (["overtime_list", "overtime_review_list", "overtime_submit", "overtime_decide", "overtime_withdraw"].includes(body.operation)) {
+    const session = await currentSession();
+    if (!session || session.id !== body.expected_actor_id || (session.employee_id ?? null) !== body.expected_employee_id) {
+      return NextResponse.json({ detail: "Account unavailable or changed. Reload this page." }, { status: 409 });
+    }
+    const review = body.operation === "overtime_review_list" || body.operation === "overtime_decide";
+    if ((session.is_impersonating && !body.operation.endsWith("_list")) || (review ? !["owner", "supervisor"].includes(session.role_key) : session.role_key !== "staff")) {
+      return NextResponse.json({ detail: "Use your own authorized account." }, { status: 403 });
+    }
+  }
   let path = "/api/v1/schedules/shifts";
   let payload: unknown = body;
   let method = "POST";

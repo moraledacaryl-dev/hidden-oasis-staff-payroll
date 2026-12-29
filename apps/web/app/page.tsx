@@ -120,7 +120,9 @@ export default async function DashboardPage() {
 
           <SectionCard>
             <SectionHeader title="Quick actions" />
-            <SectionBody><div className={styles.quickGrid}><Quick href="/schedule" code="+" label="Add shift" detail="Schedule staff" /><Quick href="/schedule/import" code="UP" label="Upload logs" detail="Import attendance" /><Quick href="/staff/manage?add=1" code="ST" label="Add employee" detail="Create record" /><Quick href="/cash-advances" code="CA" label="Cash advance" detail="Review request" /></div></SectionBody>
+            <SectionBody><div className={styles.quickGrid}>{(session.role_key === "owner" || session.role_key === "supervisor") &&
+              <Quick href="/schedule#overtime-requests" code="OT" label="Review overtime" detail="Staff requests" />}
+              <Quick href="/schedule" code="+" label="Add shift" detail="Schedule staff" /><Quick href="/schedule/import" code="UP" label="Upload logs" detail="Import attendance" /><Quick href="/staff/manage?add=1" code="ST" label="Add employee" detail="Create record" /><Quick href="/cash-advances" code="CA" label="Cash advance" detail="Review request" /></div></SectionBody>
           </SectionCard>
         </section>
 

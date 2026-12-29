@@ -52,8 +52,10 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
   const selectedEmployeeId = params.employee_id || "all";
   const selectedEmployeeNumber = selectedEmployeeId === "all" ? null : Number(selectedEmployeeId);
   const loaded = await Promise.allSettled([loadWeek(weekStart), loadEmployees(), loadActuals(weekStart)]);
+  const overtime = (session.role_key === "owner" || session.role_key === "supervisor")
+    ? <OvertimeRequestPanel reviewer readOnly={Boolean(session.is_impersonating)} actorId={session.id} employeeId={session.employee_id ?? null} /> : null;
   const failed = loaded.find((result) => result.status === "rejected");
-  if (failed?.status === "rejected") return <Shell allowedRoles={["owner", "payroll", "supervisor"]}><div className="page"><section className="card"><strong>Schedule unavailable</strong><p className="muted">{failed.reason instanceof Error ? failed.reason.message : "Try again shortly."}</p></section></div></Shell>;
+  if (failed?.status === "rejected") return <Shell allowedRoles={["owner", "payroll", "supervisor"]}><div className="page"><section className="card"><strong>Schedule unavailable</strong><p className="muted">{failed.reason instanceof Error ? failed.reason.message : "Try again shortly."}</p></section>{overtime}</div></Shell>;
 
   const [week, employees, actuals] = loaded.map((result) => result.status === "fulfilled" ? result.value : null) as [WeekResponse, ScheduleEmployee[], ScheduleActual[]];
   const actualsByShiftId = actuals.reduce<Record<string, ScheduleActual>>((acc, actual) => {
@@ -151,7 +153,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
           <div className={styles.headingActions}><ScheduleAddShiftButton /></div>
         </header>
 
-        {(session.role_key === "owner" || session.role_key === "supervisor") && <OvertimeRequestPanel reviewer />}
+        {overtime}
 
         <MobileSection title="Week tools" description="Summary, filters, copying, and publishing"><section className={styles.kpiGrid}>
           <Kpi icon={<CalendarDays size={18} />} label="Week" value={weekLabel(week.week_start, week.week_end)} foot={`${week.week_start} to ${week.week_end}`} />

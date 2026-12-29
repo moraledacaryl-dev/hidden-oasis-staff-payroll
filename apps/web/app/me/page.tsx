@@ -88,7 +88,7 @@ export default async function MyPortalPage() {
           <div className="staff-summary-card"><span>Latest approved hours</span><strong>{latest ? `${numberText(latest.regular_hours)}h` : "—"}</strong><small>{latest && hasHours(latest.approved_ot_hours) ? `${numberText(latest.approved_ot_hours)} OT hours` : "Regular hours"}</small></div>
         </section></MobileSection>
 
-        <StaffSelfServicePanel />
+        <StaffSelfServicePanel actorId={session.id} readOnly={Boolean(session.is_impersonating)} />
 
         <MobileSection title="My payslips" description={`${payroll.items.length} available · Approved employee copies`}><section className="staff-payslip-panel" id="my-payslips">
           <header><div><h2>My payslips</h2><p>Only approved or paid payroll is available here.</p></div><StatusBadge label={`${payroll.items.length} visible`} tone="ok" /></header>
