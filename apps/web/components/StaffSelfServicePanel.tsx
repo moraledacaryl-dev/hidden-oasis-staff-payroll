@@ -181,7 +181,7 @@ export function StaffSelfServicePanel() {
           </div>
         </article>
 
-        <article className="staff-section">
+        <article className="staff-section" id="my-cash-advances">
           <header><div><h2>Cash advances</h2><p>Current balances and repayment settings.</p></div><StatusBadge label={`${openAdvances} open`} tone={openAdvances ? "warning" : "ok"} /></header>
           <div className="staff-section-body staff-status-list">
             {data.cash_advances.map((item) => <div className="staff-status-row" key={item.id}><div><strong>{money(item.remaining_balance)} remaining</strong><small>{item.advance_date} · original {money(item.amount)} · {item.repayment_method || "Repayment plan"}</small></div><StatusBadge label={item.status} tone={statusTone(item.status)} /></div>)}
@@ -190,7 +190,7 @@ export function StaffSelfServicePanel() {
         </article>
       </section></MobileSection>
 
-      <MobileSection title="My HR records" description={`${data.hr_records.length} records shared with you`}><section className="staff-section">
+      <MobileSection title="My HR records" description={`${data.hr_records.length} records shared with you`}><section className="staff-section" id="my-hr-records">
         <header><div><h2>HR records</h2><p>Formal records visible to your employee account.</p></div><StatusBadge label={`${data.hr_records.length} records`} tone="ok" /></header>
         <div className="staff-section-body staff-status-list">
           {data.hr_records.map((item) => <div className="staff-status-row" key={item.id}><div><strong>{item.record_date} · {item.record_type}</strong><span>{item.subject}</span><small>{item.issued_by ? `Issued by ${item.issued_by}` : "Employer record"}</small></div><div><StatusBadge label={item.status} tone={statusTone(item.status)} /><small>{item.severity}</small></div></div>)}

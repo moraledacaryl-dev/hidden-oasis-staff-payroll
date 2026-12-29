@@ -80,4 +80,9 @@ tbody tr:hover { background:#f3f8f5; }
   .staff-quick-link { padding:16px; }
   .staff-quick-link strong { font-size:13px; }
 }
+@media(max-width:720px) {
+  .staff-portal .staff-quick-link { padding:12px; min-height:56px; min-width:0; justify-items:start; text-align:left; grid-template-columns:auto minmax(0,1fr); align-items:center; }
+  .staff-portal .staff-quick-link > svg { margin:0; }
+  .staff-portal .staff-quick-link strong { overflow-wrap:anywhere; }
+}
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior:auto!important; transition:none!important; } }
