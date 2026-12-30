@@ -73,6 +73,9 @@ def leave_statuses(
                    notes
             FROM time_logs
             WHERE COALESCE(is_absent, 0)=1
+              -- Exact-shift absences remain visible on their scheduled cards;
+              -- only legacy/day-level absences replace the day display.
+              AND scheduled_shift_id IS NULL
               AND date(work_date) BETWEEN date(?) AND date(?)
             ORDER BY employee_id, work_date, id
             """,

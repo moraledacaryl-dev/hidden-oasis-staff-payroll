@@ -10,12 +10,12 @@ const leaveKinds = ["None", "SIL", "Sick Leave", "Vacation Leave", "Emergency Le
 const noticeTimings = ["In advance", "At least 1 hour before shift", "After shift start", "No notice"];
 const attendanceStatuses = ["Needs Review", "Approved"];
 
-type TabKey = "scheduled" | "actual" | "leave" | "rest";
+type TabKey = "scheduled" | "actual" | "leave" | "rest" | "absence";
 export type ScheduleDayBundle = {
   ok: boolean;
   employee?: ScheduleEmployee | null;
   shift?: ScheduleShift | null;
-  actual?: { id: number; scheduled_shift_id?: number | null; actual_in?: string | null; actual_out?: string | null; attendance_status?: string | null; approved_ot_hours?: number | null; notes?: string | null; is_absent?: number | null; absence_type?: string | null; notice_given_at?: string | null; notice_timing?: string | null; evidence_ref?: string | null } | null;
+  actual?: { id: number; updated_at?: string | null; scheduled_shift_id?: number | null; actual_in?: string | null; actual_out?: string | null; attendance_status?: string | null; approved_ot_hours?: number | null; notes?: string | null; is_absent?: number | null; absence_type?: string | null; notice_given_at?: string | null; notice_timing?: string | null; evidence_ref?: string | null } | null;
   leave?: { id: number; leave_type_name?: string | null; reason?: string | null; paid?: number | null; status?: string | null; days?: number | null; paid_hours?: number | null } | null;
   payroll_locked?: boolean;
   paid_run?: { id: number; period_start: string; period_end: string } | null;
@@ -31,6 +31,7 @@ type Props = {
   initialTab?: "scheduled" | "actual" | "leave";
   employees: ScheduleEmployee[];
   canEdit: boolean;
+  absenceOwnerId?: number | null;
   onClose: () => void;
   onSaved?: (bundle: ScheduleDayBundle) => void;
 };
@@ -38,7 +39,7 @@ type Props = {
 function emptyBundle(): ScheduleDayBundle { return { ok: true, shift: null, actual: null, leave: null }; }
 function formatDate(day: string) { return new Date(`${day}T00:00:00`).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", year: "numeric" }); }
 
-export function ScheduleDayEditorModal({ open, day, shift, initialEmployeeId = null, initialTab = "scheduled", employees, canEdit, onClose, onSaved }: Props) {
+export function ScheduleDayEditorModal({ open, day, shift, initialEmployeeId = null, initialTab = "scheduled", employees, canEdit, absenceOwnerId = null, onClose, onSaved }: Props) {
   const router = useRouter();
   const [tab, setTab] = useState<TabKey>(initialTab);
   const [bundle, setBundle] = useState<ScheduleDayBundle>(emptyBundle());
@@ -154,7 +155,7 @@ export function ScheduleDayEditorModal({ open, day, shift, initialEmployeeId = n
     setBusy(false);
   }
 
-  async function save(section: "scheduled" | "actual" | "leave", payload: Record<string, unknown>) {
+  async function save(section: "scheduled" | "actual" | "leave" | "absence", payload: Record<string, unknown>) {
     if (hasLeave && section !== "leave") { setMessage("Clear the day first before adding a shift or actual attendance."); setTab("leave"); return; }
     if (!beginBusy()) return;
 
@@ -254,6 +255,47 @@ export function ScheduleDayEditorModal({ open, day, shift, initialEmployeeId = n
       notes: String(formData.get("notes") || "") || null,
     });
   }
+  const canConfirmAbsence = Boolean(
+    absenceOwnerId && canEdit && !readOnly && !loading && !hasLeave &&
+    currentShift?.id && currentShift.id > 0 && bundle.shift?.id === currentShift.id &&
+    currentShift.employee_id && Number(bundle.actual?.is_absent || 0) !== 1
+  );
+
+  const absenceHasApprovedOt = Number(bundle.actual?.approved_ot_hours || 0) > 0;
+
+  function saveAbsence(formData: FormData) {
+    if (!canConfirmAbsence || !currentShift || absenceHasApprovedOt) {
+      setMessage("Reopen the exact scheduled shift as the owner before confirming absence.");
+      return;
+    }
+    const actual = bundle.actual;
+    const expectedActual = actual ? {
+      id: actual.id,
+      updated_at: actual.updated_at ?? null,
+      actual_in: actual.actual_in ?? null,
+      actual_out: actual.actual_out ?? null,
+      attendance_status: actual.attendance_status ?? null,
+      is_absent: actual.is_absent ?? null,
+      absence_type: actual.absence_type ?? null,
+      approved_ot_hours: actual.approved_ot_hours ?? null,
+      notes: actual.notes ?? null,
+      evidence_ref: actual.evidence_ref ?? null,
+    } : null;
+    void save("absence", {
+      shift_id: currentShift.id,
+      employee_id: currentShift.employee_id,
+      shift_date: currentShift.shift_date,
+      expected_actor_id: absenceOwnerId,
+      expected_start_time: currentShift.start_time,
+      expected_end_time: currentShift.end_time,
+      expected_actual: expectedActual,
+      reason: String(formData.get("absence_reason") || ""),
+      evidence_ref: String(formData.get("absence_evidence") || ""),
+      confirmation: String(formData.get("absence_confirmation") || ""),
+      acknowledge_punches: formData.get("acknowledge_punches") === "on",
+    });
+  }
+
   function saveLeave(formData: FormData) { if (!employeeId) { setMessage("Choose an employee before saving leave or absence."); return; } const rawHours = String(formData.get("leave_hours") || "").trim(); void save("leave", { employee_id: Number(employeeId), shift_date: shiftDate, leave_kind: String(formData.get("leave_kind") || "None"), leave_days: rawHours ? null : Number(formData.get("leave_days") || 1), leave_hours: rawHours ? Number(rawHours) : null, reason: String(formData.get("reason") || "") || null, notice_given_at: String(formData.get("notice_given_at") || "") || null, notice_timing: String(formData.get("notice_timing") || "") || null, evidence_ref: String(formData.get("evidence_ref") || "") || null }); }
 
   const actualAbsenceType = String(bundle.actual?.absence_type || "").toLowerCase();
@@ -272,7 +314,7 @@ export function ScheduleDayEditorModal({ open, day, shift, initialEmployeeId = n
       <div className="app-surface-footer-right">
         <button className="button ghost" disabled={busy} onClick={onClose} type="button">Cancel</button>
         {canEdit && tab === "rest" ? <button className="button" disabled={busy || loading || lockedSnapshot} onClick={saveRestDay} type="button">{busy ? "Saving…" : "Save Rest Day"}</button> : null}
-        {canEdit && tab !== "rest" ? <button className="button" disabled={busy || loading || (lockedSnapshot && tab === "leave")} onClick={submitActiveForm} type="button">{loading ? "Loading…" : busy ? "Saving…" : tab === "actual" ? "Save actual" : tab === "leave" ? (hasLeave ? "Update leave" : "Save leave") : (currentShift ? "Save changes" : "Add shift")}</button> : null}
+        {canEdit && tab !== "rest" ? <button className="button" disabled={busy || loading || (lockedSnapshot && tab === "leave") || (tab === "absence" && (!canConfirmAbsence || absenceHasApprovedOt))} onClick={submitActiveForm} type="button">{loading ? "Loading…" : busy ? "Saving…" : tab === "absence" ? "Confirm absence" : tab === "actual" ? "Save actual" : tab === "leave" ? (hasLeave ? "Update leave" : "Save leave") : (currentShift ? "Save changes" : "Add shift")}</button> : null}
       </div>
     </>
   );
@@ -326,7 +368,16 @@ export function ScheduleDayEditorModal({ open, day, shift, initialEmployeeId = n
         </SurfaceSection>
 
         {!hasLeave && currentShift ? <SurfaceSection number="2" title={`Actual attendance · ${shiftLabel}`} description="This actual in/out is linked only to this scheduled shift. Other shifts on the same date are recorded separately.">
-          <div className="app-segmented-control compact"><button className={tab === "actual" ? "active" : ""} disabled={loading} onClick={() => setTab("actual")} type="button">Edit this shift actual</button></div>
+          <div className="app-segmented-control compact"><button className={tab === "actual" ? "active" : ""} disabled={loading} onClick={() => setTab("actual")} type="button">Edit this shift actual</button>{canConfirmAbsence ? <button className={tab === "absence" ? "active" : ""} disabled={busy} onClick={() => setTab("absence")} type="button">Confirm absent</button> : null}</div>
+          {Number(bundle.actual?.is_absent || 0) === 1 ? <div className="app-surface-notice warning"><strong>{bundle.actual?.absence_type || "Absent"}</strong><span>This is a recorded absence. Any original punches below are evidence, not payable attendance.</span></div> : null}
+          {tab === "absence" && canConfirmAbsence ? <form action={saveAbsence} className="app-surface-form" ref={formRef}>
+            <div className="app-surface-notice warning full"><strong>Confirm unexcused absence</strong><span>Use only after reviewing the employee’s logbook or biometric evidence. Missing punches alone do not prove absence. The shift remains scheduled and saved payroll runs do not change.</span></div>
+            {absenceHasApprovedOt ? <div className="app-surface-notice warning full"><strong>Approved overtime exists.</strong><span>Resolve that approval in the existing attendance workflow before confirming absence.</span></div> : null}
+            {bundle.actual?.actual_in || bundle.actual?.actual_out ? <label className="full"><input name="acknowledge_punches" type="checkbox" required /> Original punches {bundle.actual?.actual_in || "Missing"}–{bundle.actual?.actual_out || "Missing"} exist. I reviewed the conflict and confirm absence; the punches will be retained as evidence.</label> : null}
+            <label className="full">Reason<textarea name="absence_reason" rows={3} minLength={10} required placeholder="Explain why this employee was absent" /></label>
+            <label className="full">Evidence reference<input name="absence_evidence" required placeholder="Logbook date/page or biometric reference" /></label>
+            <label className="full">Type CONFIRM ABSENCE<input name="absence_confirmation" required pattern="CONFIRM ABSENCE" placeholder="CONFIRM ABSENCE" /></label>
+          </form> : null}
           {loading && tab === "actual" ? <div className="app-state-preview"><strong>Loading actual attendance…</strong><p>Waiting for the record linked to this scheduled shift.</p></div> : null}
           {!loading && tab === "actual" ? <form action={saveActual} className="app-surface-form" key={bundle.actual?.id ?? `new-actual-${currentShift.id}`} ref={formRef}>
             <label>Actual in<input name="actual_in" type="time" defaultValue={bundle.actual?.actual_in || ""} disabled={readOnly} /></label>
@@ -336,7 +387,7 @@ export function ScheduleDayEditorModal({ open, day, shift, initialEmployeeId = n
             <label>Approved OT<input name="approved_ot_hours" type="number" min="0" step="0.25" defaultValue={bundle.actual?.approved_ot_hours ?? 0} disabled={readOnly} /></label>
             <label>Evidence / photo reference<input name="evidence_ref" defaultValue={bundle.actual?.evidence_ref || ""} disabled={readOnly} /></label>
             <label className="full">Admin note<textarea name="notes" rows={3} defaultValue={bundle.actual?.notes || ""} disabled={readOnly} /></label>
-          </form> : tab !== "actual" ? <div className="app-state-preview"><strong>{bundle.actual?.actual_in || bundle.actual?.actual_out ? `${bundle.actual?.actual_in || "—"}–${bundle.actual?.actual_out || "—"}` : "No actual attendance recorded for this shift"}</strong><p>{bundle.actual?.attendance_status || "Open Edit this shift actual to add or correct attendance."}</p></div> : null}
+          </form> : tab !== "actual" && tab !== "absence" ? <div className="app-state-preview"><strong>{bundle.actual?.actual_in || bundle.actual?.actual_out ? `${bundle.actual?.actual_in || "—"}–${bundle.actual?.actual_out || "—"}` : "No actual attendance recorded for this shift"}</strong><p>{bundle.actual?.attendance_status || "Open Edit this shift actual to add or correct attendance."}</p></div> : null}
         </SurfaceSection> : null}
 
         {message ? <div className="app-surface-notice" role="status"><span>{message}</span></div> : null}
