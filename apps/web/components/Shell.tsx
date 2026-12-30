@@ -83,7 +83,7 @@ export async function Shell({
     if (!allowPasswordSetup) redirect("/settings/password");
     return <main className="page" style={{maxWidth:560,margin:"2rem auto",padding:"1rem"}}>
       <header className="page-header"><div><span className="eyebrow">Hidden Oasis · Account setup</span><h1>Create your personal password</h1><p>Before starting your shift, replace the temporary password given to you. Choose a private password of at least 12 characters.</p></div></header>
-      {children}<LogoutButton />
+      {children}<LogoutButton sessionReference={session.session_reference} />
     </main>;
   }
   if (!session.is_impersonating && !allowAccountSetup && session.mfa_setup_required) redirect("/settings/security");
@@ -114,7 +114,7 @@ export async function Shell({
               <strong>{session.display_name}</strong>
               <span>{roleLabels[role]}</span>
             </div>
-            <div className={styles.logoutWrap}><LogoutButton /></div>
+            <div className={styles.logoutWrap}><LogoutButton sessionReference={session.session_reference} /></div>
           </div>
         </div>
       </aside>
@@ -124,7 +124,7 @@ export async function Shell({
       <section className={styles.shell}>
         <main className={styles.main} id="main-content" tabIndex={-1}>
           <WorkspaceChrome role={role} />
-          {session.is_impersonating ? <ImpersonationBanner targetName={session.display_name} targetRole={roleLabels[role]} /> : null}
+          {session.is_impersonating ? <ImpersonationBanner targetName={session.display_name} targetRole={roleLabels[role]} sessionReference={session.session_reference} /> : null}
           {!session.is_impersonating && !allowAccountSetup && session.must_change_password ? <PasswordReminderDialog userId={session.id} /> : null}
           {allowed ? children : <AccessRestricted role={role} allowedRoles={allowedRoles} />}
         </main>

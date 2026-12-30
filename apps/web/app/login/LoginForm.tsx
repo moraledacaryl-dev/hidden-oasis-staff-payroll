@@ -3,15 +3,14 @@
 import { clientRequest } from "@/lib/client-request";
 
 import { useMemo, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { LogIn } from "lucide-react";
-import { postLoginDestination } from "@/lib/session-client";
+import { postLoginDestination, STAFF_SESSION_CHANGE_KEY } from "@/lib/session-client";
 import type { RoleKey } from "@/lib/types";
 
 type SecondFactorMode = "authenticator" | "recovery";
 
-export function LoginForm() {
-  const router = useRouter();
+export function LoginForm({ logoutPending = false, priorReference = null }: { logoutPending?: boolean; priorReference?: string | null }) {
   const searchParams = useSearchParams();
   const [displayName, setDisplayName] = useState("");
   const [secret, setSecret] = useState("");
@@ -55,8 +54,43 @@ export function LoginForm() {
     const actualRole = (data.user?.role_key || "staff") as RoleKey;
     const destination = postLoginDestination(actualRole, next,
       Boolean(data.user?.password_change_required), Boolean(data.user?.mfa_setup_required));
-    router.push(destination);
-    router.refresh();
+    try { localStorage.setItem(STAFF_SESSION_CHANGE_KEY, crypto.randomUUID()); } catch { /* storage may be disabled */ }
+    window.location.replace(destination);
+  }
+
+  async function finishLogout() {
+    setBusy(true);
+    setError("");
+    const response = await clientRequest("/api/session/logout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(logoutPending ? { retry: true } : { expected_session: priorReference }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (response.ok && data.revoked === true) {
+      try { localStorage.setItem(STAFF_SESSION_CHANGE_KEY, crypto.randomUUID()); } catch { /* storage may be disabled */ }
+      window.location.replace("/login");
+      return;
+    }
+    if (data.pending && !logoutPending) {
+      try { localStorage.setItem(STAFF_SESSION_CHANGE_KEY, crypto.randomUUID()); } catch { /* storage may be disabled */ }
+      window.location.replace("/login");
+      return;
+    }
+    setError(data.message || "Server sign-out is not confirmed. Retry before sharing this computer.");
+    setBusy(false);
+  }
+
+  if (logoutPending || priorReference) {
+    return (
+      <section className="login-card" aria-label="Previous session sign-out">
+        <h1>{logoutPending ? "Sign-out pending" : "Previous session"}</h1>
+        <p role="status">{logoutPending ? "This browser is locked. Server sign-out has not been confirmed. Retry before the next employee signs in." : "Finish signing out the previous browser session before signing in."}</p>
+        <button className="primary-button" disabled={busy} type="button" onClick={finishLogout}>{busy ? "Signing out…" : logoutPending ? "Retry secure sign-out" : "Sign out previous session"}</button>
+        {priorReference && !logoutPending ? <a className="button ghost" href="/">Return to current account</a> : null}
+        {error ? <p className="badge danger" role="alert">{error}</p> : null}
+      </section>
+    );
   }
 
   return (
