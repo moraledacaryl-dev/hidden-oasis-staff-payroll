@@ -16,7 +16,7 @@ const employee = { id: 1, full_name: "Test Worker", employee_code: "TEST-001", p
 
 // Mount the real board and filters. Only router/browser transport and the
 // separate editor are isolated; date selection, effects, and handlers run in React.
-function harness({ day, mobile = true, search = "" } = {}) {
+function harness({ day, mobile = true, search = "", request } = {}) {
   let url = new URL(`/schedule?week_start=${days[0]}${search}${day ? `&day=${day}` : ""}`, "https://staff.test");
   const subscribers = new Set();
   const events = new Map();
@@ -64,7 +64,7 @@ function harness({ day, mobile = true, search = "" } = {}) {
     };
     vm.runInNewContext(`(function(require,module,exports){${output}\n})`, {
       window, document: { addEventListener() {}, removeEventListener() {} },
-      fetch: async () => ({ json: async () => ({ ok: true, items: [] }) }),
+      fetch: request ?? (async () => ({ json: async () => ({ ok: true, items: [] }) })),
       URLSearchParams, console,
     }, { filename: fullPath })(require, compiledModule, compiledModule.exports);
     modules[filename] = compiledModule.exports;
@@ -85,6 +85,14 @@ function harness({ day, mobile = true, search = "" } = {}) {
     get root() { return renderer.root; },
     get editor() { return renderer.root.findByType(Editor).props; },
     get selectedDay() { return renderer.root.findByProps({ id: "schedule-phone-date" }).props.value; },
+    async mountRequests(requests) {
+      modules["@/components/MobileSection"] = { MobileSection: empty };
+      modules["@/app/me/shift-request-types"] = load("app/me/shift-request-types.ts");
+      const { StaffShiftRequests } = load("components/StaffShiftRequests.tsx");
+      await act(async () => { renderer = create(React.createElement(StaffShiftRequests, {
+        employeeId: employee.id, requests, schedule: [], coworkerShifts: [], publications: [], onChanged: async () => {},
+      })); });
+    },
     async mountStaff(clientRequest) {
       modules["@/lib/client-request"] = { clientRequest };
       for (const name of ["OvertimeRequestPanel", "MobileSection", "StatusBadge", "StaffShiftRequests"]) {
@@ -267,4 +275,20 @@ test("My schedule targets the current panel during loading, outage and retry", a
     else assert.match(target().findByType("strong").children.join(""), /not linked/);
     await app.close();
   }
+});
+
+test("a failed action is visible on just its own request with the mobile form closed", async () => {
+  const app = harness({ request: async () => ({ ok: false, json: async () => ({ detail: "Practice failure" }) }) });
+  await app.mountRequests([1, 2].map(id => ({
+    id, request_no: `TEST-${id}`, employee_id: employee.id, status: "Pending", submitted_at: "2026-12-29T08:00:00Z",
+  })));
+  const cells = app.root.findAllByProps({ "data-label": "Action" });
+  assert.equal(cells.length, 2);
+  for (const cell of cells) {
+    await act(async () => cell.findByType("button").props.onClick());
+    const alert = app.root.findByProps({ role: "alert" });
+    assert.equal(alert.parent, cell);
+    assert.equal(alert.children[0], "Practice failure");
+  }
+  await app.close();
 });
