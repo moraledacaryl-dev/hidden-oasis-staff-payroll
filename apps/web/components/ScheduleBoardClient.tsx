@@ -18,7 +18,7 @@ type EditorState = { day: string; shift: ScheduleShift | null; employeeId?: numb
 type ValidationIssue = { tone: "error" | "warning"; message: string };
 type DropPrompt = { source: ScheduleShift; targetDay: string; targetEmployeeId: number | null; targetEmployeeName: string; issues: ValidationIssue[] };
 type ClearPrompt = { employeeId: number; workDate: string };
-type Props = { days: string[]; shifts: ScheduleShift[]; employees: ScheduleEmployee[]; canEdit: boolean; initialDay?: string };
+type Props = { days: string[]; shifts: ScheduleShift[]; employees: ScheduleEmployee[]; canEdit: boolean; absenceOwnerId?: number | null; initialDay?: string };
 type FloatingHeader = { visible: boolean; left: number; width: number; scrollLeft: number };
 
 function numberText(value: number | null | undefined, digits = 2): string { return Number(value || 0).toLocaleString("en-PH", { minimumFractionDigits: digits, maximumFractionDigits: digits }); }
@@ -32,7 +32,7 @@ function dateTime(day: string, time: string) { return new Date(`${day}T${time.le
 function intervalFor(shift: Pick<ScheduleShift, "shift_date" | "start_time" | "end_time">, overrideDay?: string) { const day = overrideDay || shift.shift_date; const start = dateTime(day, shift.start_time); const end = dateTime(day, shift.end_time); if (end <= start) end.setDate(end.getDate() + 1); return { start, end }; }
 function overlaps(a: { start: Date; end: Date }, b: { start: Date; end: Date }) { return a.start < b.end && b.start < a.end; }
 
-export function ScheduleBoardClient({ days, shifts, employees, canEdit, initialDay }: Props) {
+export function ScheduleBoardClient({ days, shifts, employees, canEdit, absenceOwnerId, initialDay }: Props) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const matrixRef = useRef<HTMLDivElement | null>(null);
@@ -228,6 +228,6 @@ export function ScheduleBoardClient({ days, shifts, employees, canEdit, initialD
       onConfirm={clearDay}
     />
     {dropPrompt ? <AppModal open eyebrow="Schedule validation" title="Move or copy shift?" description="Review the destination and validation checks before changing the published schedule." onClose={() => { if (!isPending) setDropPrompt(null); }} closeLabel="Close move or copy prompt" footer={<><button autoFocus className="button" disabled={isPending || dropPrompt.issues.some((issue) => issue.tone === "error")} onClick={() => applyDrop("move")} type="button"><MoveRight aria-hidden="true" size={16} />Move</button><button className="button ghost" disabled={isPending || dropPrompt.issues.some((issue) => issue.tone === "error")} onClick={() => applyDrop("copy")} type="button"><CopyIcon aria-hidden="true" size={16} />Copy</button><button className="button ghost" disabled={isPending} onClick={() => setDropPrompt(null)} type="button">Cancel</button></>}><div className={styles.dropSummary}><div className={styles.dropEndpoint}><span>From</span><strong>{dropPrompt.source.employee_name || "Unassigned"} · {formatIsoDay(dropPrompt.source.shift_date)}</strong><small>{dropPrompt.source.start_time}–{dropPrompt.source.end_time} · {dropPrompt.source.position || "Other"}</small></div><MoveRight aria-hidden="true" className={styles.dropArrow} size={20} /><div className={styles.dropEndpoint}><span>To</span><strong>{dropPrompt.targetEmployeeName} · {formatIsoDay(dropPrompt.targetDay)}</strong><small>{dropPrompt.source.start_time}–{dropPrompt.source.end_time} · {dropPrompt.source.position || "Other"}</small></div></div><div className={dnd.validationList}>{dropPrompt.issues.length ? dropPrompt.issues.map((issue, index) => <div className={`${dnd.validationItem} ${issue.tone === "error" ? dnd.validationError : dnd.validationWarning}`} key={`${issue.message}-${index}`}><AlertTriangle size={16} /><span>{issue.message}</span></div>) : <div className={dnd.validationItem}><CheckCircle2 size={16} /><span>Destination passed overlap, leave, and rest-day checks.</span></div>}</div></AppModal> : null}
-    <ScheduleDayEditorModal key={editor ? `${editor.day}:${editor.shift?.id ?? "new"}:${editor.employeeId ?? "none"}` : "closed"} open={Boolean(editor)} day={editor?.day || days[0]} shift={editor?.shift || null} initialEmployeeId={editor?.employeeId || null} initialTab={editor?.initialTab || "scheduled"} employees={employees} canEdit={canEdit} onSaved={handleEditorSaved} onClose={() => { setEditor(null); void loadDayStates(); }} />
+    <ScheduleDayEditorModal key={editor ? `${editor.day}:${editor.shift?.id ?? "new"}:${editor.employeeId ?? "none"}` : "closed"} open={Boolean(editor)} day={editor?.day || days[0]} shift={editor?.shift || null} initialEmployeeId={editor?.employeeId || null} initialTab={editor?.initialTab || "scheduled"} employees={employees} canEdit={canEdit} absenceOwnerId={absenceOwnerId} onSaved={handleEditorSaved} onClose={() => { setEditor(null); void loadDayStates(); }} />
   </>;
 }

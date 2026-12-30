@@ -76,6 +76,20 @@ class DayActualPayload(BaseModel):
     notes: str | None = None
 
 
+class ConfirmShiftAbsencePayload(BaseModel):
+    shift_id: int
+    employee_id: int
+    shift_date: date
+    expected_actor_id: int
+    expected_start_time: str
+    expected_end_time: str
+    expected_actual: dict[str, Any] | None
+    reason: str
+    evidence_ref: str
+    confirmation: str
+    acknowledge_punches: bool = False
+
+
 class DayLeavePayload(BaseModel):
     employee_id: int
     shift_date: date
@@ -819,6 +833,124 @@ def save_day_schedule(payload: DaySchedulePayload, authorization: str | None = H
         conn.commit()
         message = "Scheduled shift needs review." if review.get("issues") else "Scheduled shift approved."
         return day_bundle(conn, payload.shift_date.isoformat(), employee_id, int(shift_id)) | {"review": review, "message": message}
+    finally:
+        conn.close()
+
+
+@router.post("/schedules/day/absence")
+def confirm_shift_absence(
+    payload: ConfirmShiftAbsencePayload,
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> dict[str, Any]:
+    """Explicit owner decision; missing logs alone never prove absence."""
+    from zoneinfo import ZoneInfo
+
+    user = require_schedule_editor(authorization, x_api_key)
+    if user.get("role_key") != "owner" or user.get("is_impersonating"):
+        raise HTTPException(status_code=403, detail="Only the signed-in owner can confirm an absence.")
+    actor_id = int(user.get("id") or 0)
+    if actor_id <= 0 or actor_id != payload.expected_actor_id:
+        raise HTTPException(status_code=409, detail="The signed-in owner changed. Reopen the employee day.")
+    validate_positive_employee_id(payload.employee_id)
+    if user.get("employee_id") is not None and int(user["employee_id"]) == payload.employee_id:
+        raise HTTPException(status_code=403, detail="An independent owner must confirm this employee’s absence.")
+    if payload.shift_id <= 0:
+        raise HTTPException(status_code=422, detail="Select an exact scheduled shift.")
+    reason = payload.reason.strip()
+    evidence = payload.evidence_ref.strip()
+    if len(reason) < 10 or not evidence or payload.confirmation != "CONFIRM ABSENCE":
+        raise HTTPException(status_code=422, detail="Enter a reason, evidence reference and CONFIRM ABSENCE.")
+
+    shift_date = payload.shift_date.isoformat()
+    conn = get_conn(DB_PATH)
+    try:
+        ensure_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        shift = fetch_shift(conn, payload.shift_id, payload.employee_id, shift_date)
+        if not shift or int(shift.get("employee_id") or 0) != payload.employee_id or str(shift.get("shift_date") or "")[:10] != shift_date:
+            raise HTTPException(status_code=409, detail="The selected shift no longer matches this employee and date.")
+        if str(shift["start_time"]) != payload.expected_start_time or str(shift["end_time"]) != payload.expected_end_time:
+            raise HTTPException(status_code=409, detail="The shift changed. Reopen the employee day.")
+        _, end = shift_interval(shift_date, str(shift["start_time"]), str(shift["end_time"]))
+        if datetime.now(ZoneInfo("Asia/Manila")).replace(tzinfo=None) < end:
+            raise HTTPException(status_code=409, detail="Confirm absence only after the scheduled shift ends.")
+        if fetch_leave(conn, payload.employee_id, shift_date):
+            raise HTTPException(status_code=409, detail="This day has leave. Resolve the leave record first.")
+        if table_exists(conn, "schedule_day_markers") and fetchone(
+            conn, """SELECT id FROM schedule_day_markers WHERE employee_id=? AND date(work_date)=date(?)
+                      AND marker_type='Rest Day' AND active=1""", (payload.employee_id, shift_date),
+        ):
+            raise HTTPException(status_code=409, detail="This day is marked Rest Day; absence cannot be recorded.")
+        shifts = fetchall(
+            conn, "SELECT id FROM scheduled_shifts WHERE employee_id=? AND date(shift_date)=date(?)",
+            (payload.employee_id, shift_date),
+        )
+        # The existing absence payroll unit is one workday, not one split shift.
+        # Do not make a partial split-shift absence charge a full day.
+        if len(shifts) != 1 or int(shifts[0]["id"]) != payload.shift_id:
+            raise HTTPException(status_code=409, detail="This employee has split shifts. Review the day separately; a full-day absence is not safe here.")
+        records = fetchall(
+            conn, """SELECT * FROM time_logs WHERE employee_id=? AND date(work_date)=date(?)
+                     AND COALESCE(attendance_status,'') != 'Rejected' ORDER BY id""",
+            (payload.employee_id, shift_date),
+        )
+        if len(records) > 1 or any(
+            row.get("scheduled_shift_id") not in (None, payload.shift_id) for row in records
+        ):
+            raise HTTPException(status_code=409, detail="Multiple or conflicting attendance records exist. Resolve the original evidence first.")
+        before = records[0] if records else None
+        snapshot_fields = ("id", "updated_at", "actual_in", "actual_out", "attendance_status",
+                           "is_absent", "absence_type", "approved_ot_hours", "notes", "evidence_ref")
+        snapshot = {key: before.get(key) for key in snapshot_fields} if before else None
+        if snapshot != payload.expected_actual:
+            raise HTTPException(status_code=409, detail="Attendance evidence changed. Reopen and review this employee day.")
+        if before and int(before.get("is_absent") or 0):
+            raise HTTPException(status_code=409, detail="An absence is already recorded. Review the existing decision.")
+        if before and float(before.get("approved_ot_hours") or 0) > 0:
+            raise HTTPException(status_code=409, detail="Approved overtime exists. Resolve that approval before confirming absence.")
+        has_punches = bool(before and (before.get("actual_in") or before.get("actual_out")))
+        if has_punches and not payload.acknowledge_punches:
+            raise HTTPException(status_code=409, detail="Original punches exist. Explicitly confirm the conflicting evidence before recording absence.")
+        timestamp = now_iso()
+        actor = f"{user.get('display_name') or 'Owner'} (user #{actor_id})"
+        decision_note = f"Owner-confirmed unexcused absence: {reason}"
+        if has_punches:
+            decision_note += "\nOriginal punches retained; owner explicitly confirmed conflicting evidence."
+        if before:
+            notes = "\n".join(part for part in (before.get("notes"), decision_note) if part)
+            references = "\n".join(dict.fromkeys(part for part in (before.get("evidence_ref"), evidence) if part))
+            # Retain actual in/out, import batch, source and original evidence.
+            # The canonical absence flag excludes the record from worked time.
+            conn.execute(
+                """UPDATE time_logs SET scheduled_shift_id=?, is_absent=1,
+                   absence_type='Unexcused Absence', attendance_status='Approved',
+                   reviewed_by=?, reviewed_at=?,
+                   notes=?, evidence_ref=?, updated_at=? WHERE id=?""",
+                (payload.shift_id, actor, timestamp, notes, references, timestamp, before["id"]),
+            )
+            log_id = int(before["id"])
+        else:
+            cur = conn.execute(
+                """INSERT INTO time_logs(scheduled_shift_id,employee_id,work_date,source,
+                   verification_type,is_absent,absence_type,detected_ot_hours,approved_ot_hours,
+                   ot_status,attendance_status,reviewed_by,reviewed_at,notes,evidence_ref,created_at,updated_at)
+                   VALUES(?,?,?,'manual','Manual',1,'Unexcused Absence',0,0,'None','Approved',?,?,?,?,?,?)""",
+                (payload.shift_id, payload.employee_id, shift_date, actor, timestamp, decision_note,
+                 evidence, timestamp, timestamp),
+            )
+            log_id = int(cur.lastrowid)
+        after = fetchone(conn, "SELECT * FROM time_logs WHERE id=?", (log_id,))
+        log_schedule_change(
+            conn, change_type="confirm_shift_absence", entity_type="time_log",
+            entity_id=log_id, employee_id=payload.employee_id, work_date=shift_date,
+            before=before, after=after, changed_by=actor, reason_category="confirmed_absence",
+            reason_note=reason, attachment_ref=evidence,
+        )
+        conn.commit()
+        return day_bundle(conn, shift_date, payload.employee_id, payload.shift_id) | {
+            "message": "Confirmed absence saved. Original evidence and saved payroll runs are unchanged.",
+        }
     finally:
         conn.close()
 
