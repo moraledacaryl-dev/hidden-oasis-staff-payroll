@@ -164,6 +164,15 @@ def run_schema_migrations(conn: sqlite3.Connection) -> None:
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
+        -- Startup-owned additive compatibility schema; no existing account or
+        -- payroll row is modified by creating this expiry-bounded ledger.
+        CREATE TABLE IF NOT EXISTS revoked_sessions (
+            session_reference TEXT PRIMARY KEY,
+            expires_at INTEGER NOT NULL,
+            revoked_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_revoked_sessions_expiry ON revoked_sessions(expires_at);
+
         CREATE TABLE IF NOT EXISTS app_settings (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL,

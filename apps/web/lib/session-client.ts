@@ -4,6 +4,9 @@ export const ROLE_COOKIE = "ho_staff_payroll_role";
 export const NAME_COOKIE = "ho_staff_payroll_name";
 export const ACCESS_TOKEN_COOKIE = "ho_staff_payroll_access_token";
 export const OWNER_ACCESS_TOKEN_COOKIE = "ho_staff_payroll_owner_access_token";
+export const PENDING_LOGOUT_TOKEN_COOKIE = "ho_staff_payroll_pending_logout";
+export const PENDING_LOGOUT_OWNER_COOKIE = "ho_staff_payroll_pending_logout_owner";
+export const STAFF_SESSION_CHANGE_KEY = "ho_staff_session_change";
 
 export function defaultPathForRole(role: RoleKey): string {
   switch (role) {

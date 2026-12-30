@@ -7,6 +7,7 @@ export const roles: RoleKey[] = ["owner", "payroll", "supervisor", "staff"];
 
 export type WebSession = {
   id: number;
+  session_reference?: string;
   display_name: string;
   role: string;
   role_key: RoleKey;

@@ -143,7 +143,7 @@ def sign_payload(payload: dict[str, Any]) -> str:
     return f"{body}.{b64url_encode(signature)}"
 
 
-def verify_token(token: str) -> dict[str, Any]:
+def verify_token(token: str, *, allow_expired: bool = False) -> dict[str, Any]:
     try:
         body, signature = token.split(".", 1)
         expected = hmac.new(
@@ -154,7 +154,9 @@ def verify_token(token: str) -> dict[str, Any]:
         if not hmac.compare_digest(b64url_decode(signature), expected):
             raise ValueError("bad signature")
         payload = json.loads(b64url_decode(body).decode("utf-8"))
-        if int(payload.get("exp") or 0) < int(time.time()):
+        if not isinstance(payload, dict) or not isinstance(payload.get("exp"), int):
+            raise ValueError("invalid expiry")
+        if not allow_expired and payload["exp"] < int(time.time()):
             raise ValueError("expired")
         return payload
     except Exception as exc:
@@ -164,10 +166,61 @@ def verify_token(token: str) -> dict[str, Any]:
         ) from exc
 
 
+def session_reference(payload: dict[str, Any]) -> str:
+    """Non-credential digest of the signed, canonically serialized payload."""
+    return hashlib.sha256(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def require_session_not_revoked(conn: Any, payload: dict[str, Any]) -> None:
+    try:
+        references = [session_reference(payload)]
+        if payload.get("parent_session"):
+            references.append(str(payload["parent_session"]))
+        for reference in references:
+            if fetchone(conn, "SELECT session_reference FROM revoked_sessions WHERE session_reference=?", (reference,)):
+                raise HTTPException(status_code=401, detail="Session has been revoked.")
+    except sqlite3.Error as exc:
+        # Authentication must not silently proceed when revocation storage is unavailable.
+        raise HTTPException(status_code=503, detail="Session verification unavailable.") from exc
+    if payload.get("parent_exp") is not None and int(payload["parent_exp"]) < int(time.time()):
+        raise HTTPException(status_code=401, detail="Owner view session has expired.")
+
+
+def revoke_presented_session(
+    conn: Any, payload: dict[str, Any], expected_reference: str,
+    owner_payload: dict[str, Any] | None = None,
+) -> None:
+    """Revoke exactly the presented signed session(s), never an account version."""
+    reference = session_reference(payload)
+    if not hmac.compare_digest(reference, expected_reference):
+        raise HTTPException(status_code=409, detail="The signed-in session changed. Reopen the page.")
+    if owner_payload is not None:
+        # Both independently signed credentials must belong to this owner-view
+        # chain, and new view tokens identify their precise parent session.
+        if (
+            not payload.get("imp_by") or owner_payload.get("imp_by")
+            or owner_payload.get("role") != ROLE_OWNER
+            or payload.get("imp_by") != owner_payload.get("sub")
+            or int(payload.get("imp_sv") or 0) != int(owner_payload.get("sv") or 1)
+            or (payload.get("parent_session") and payload["parent_session"] != session_reference(owner_payload))
+        ):
+            raise HTTPException(status_code=409, detail="Owner-view session does not match this browser.")
+    now = int(time.time())
+    conn.execute("DELETE FROM revoked_sessions WHERE expires_at < ?", (now,))
+    for item in [payload] + ([owner_payload] if owner_payload is not None else []):
+        if int(item["exp"]) < now:
+            continue
+        conn.execute(
+            "INSERT OR IGNORE INTO revoked_sessions(session_reference, expires_at, revoked_at) VALUES(?,?,?)",
+            (session_reference(item), int(item["exp"]), now),
+        )
+
+
 def session_users_from_payload(
     conn: Any,
     payload: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    require_session_not_revoked(conn, payload)
     user = fetchone(
         conn,
         "SELECT * FROM app_users WHERE id=? AND active=1",
@@ -219,6 +272,7 @@ def current_user_from_token(
     with db_conn(read_only=True) as conn:
         user, impersonator = session_users_from_payload(conn, payload)
     result = public_user(user)
+    result["session_reference"] = session_reference(payload)
     if impersonator:
         result.update(
             {

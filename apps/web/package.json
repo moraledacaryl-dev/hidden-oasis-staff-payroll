@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test:security": "node --test scripts/test-csv-security.mjs",
     "test:schedule": "node --test scripts/test-schedule-navigation.mjs",
-    "test:browser": "node scripts/browser-smoke.mjs"
+    "test:browser": "node scripts/browser-smoke.mjs && node scripts/browser-logout.mjs",
+    "pretest:security": "node --test scripts/test-session-logout.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",
