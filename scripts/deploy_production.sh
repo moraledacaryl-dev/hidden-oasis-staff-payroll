@@ -21,7 +21,7 @@ NPM_AUDIT_ATTEMPTS="${NPM_AUDIT_ATTEMPTS:-3}"
 NPM_AUDIT_RETRY_DELAY_SECONDS="${NPM_AUDIT_RETRY_DELAY_SECONDS:-3}"
 
 cd "$APP_ROOT"
-CURRENT_COMMIT="$(git rev-parse HEAD)"
+CURRENT_COMMIT="$(git --no-replace-objects rev-parse HEAD)"
 RELEASE_DIR="$RELEASES_DIR/$CURRENT_COMMIT"
 
 fail() {
@@ -66,6 +66,15 @@ verify_listener_owner() {
     || fail "$service MainPID $main_pid does not own port $port (listener PID $listen_pid)"
   echo "OK listener ownership: $service PID $main_pid -> 127.0.0.1:$port"
 }
+
+# Only the protected caller supplies independent reviewed pins, never APP_ENV.
+readonly CURRENT_COMMIT RELEASE_DIR RUNTIME_BASE
+readonly STAFF_APPROVED_COMMIT="${STAFF_APPROVED_COMMIT:?approved Staff commit required}"
+readonly STAFF_APPROVED_TREE="${STAFF_APPROVED_TREE:?approved Staff tree required}"
+[[ "$CURRENT_COMMIT" == "$STAFF_APPROVED_COMMIT" &&
+   "$(git --no-replace-objects rev-parse HEAD^{tree})" == "$STAFF_APPROVED_TREE" ]] \
+  || fail "checkout differs from approved release"
+[[ ! -e "$RELEASE_DIR" && ! -L "$RELEASE_DIR" ]] || fail "release path already exists"
 
 echo "Deploying Hidden Oasis Staff Payroll"
 echo "Source checkout: $APP_ROOT"
@@ -113,10 +122,14 @@ echo "Installing source API dependencies (including test-only validation depende
 "$SOURCE_PIP" check
 
 echo "Creating pre-deploy database backup..."
+[[ -n "${STAFF_PAYROLL_BACKUP_KEY//[[:space:]]/}" ]] || fail "encrypted backups required"
 "$SOURCE_PYTHON" scripts/backup_database.py
-if [[ -f scripts/backup_package.py ]]; then
-  "$SOURCE_PYTHON" scripts/backup_package.py
-fi
+"$SOURCE_PYTHON" scripts/backup_package.py | python3 -I -c '
+import json, sys
+result = json.load(sys.stdin)
+if not result["encrypted"] or not result["bytes"] or result["missing_attachment_paths"]:
+    sys.exit("Encrypted database and upload package incomplete")
+'
 
 echo "Running source validation..."
 "$SOURCE_PYTHON" -m compileall -q api core scripts tests
@@ -156,20 +169,17 @@ if [[ -d public ]]; then
 fi
 cd "$APP_ROOT"
 
-if [[ ! -d "$RELEASE_DIR" ]]; then
+# Build solely from committed inputs. The helper never activates or replaces a stage.
+build_tracked_release() (
+  umask 027
   echo "Staging immutable runtime release: $RELEASE_DIR"
-  mkdir -p "$RELEASE_DIR"
-  tar \
-    --exclude='./.git' \
-    --exclude='./.venv-api' \
-    --exclude='./data' \
-    --exclude='./apps/web/node_modules' \
-    --exclude='./apps/web/.next' \
-    -cf - . | tar -xf - -C "$RELEASE_DIR"
-
+  python3 -I scripts/stage_tracked_release.py prepare "$RUNTIME_BASE" "$CURRENT_COMMIT" "$STAFF_APPROVED_TREE"
   mkdir -p "$RELEASE_DIR/data"
 
-  python3 -m venv "$RELEASE_DIR/.venv-api"
+  python3 -m venv --copies "$RELEASE_DIR/.venv-api"
+  # venv copies script template modes independently of umask. Lock down the
+  # fresh environment before executing pip. Still verify every built entry.
+  chmod -R go-w "$RELEASE_DIR/.venv-api/bin"
   "$RELEASE_DIR/.venv-api/bin/python" -m pip install --upgrade pip
   "$RELEASE_DIR/.venv-api/bin/pip" install -r "$RELEASE_DIR/requirements-api.txt"
   "$RELEASE_DIR/.venv-api/bin/pip" check
@@ -186,15 +196,29 @@ if [[ ! -d "$RELEASE_DIR" ]]; then
   fi
   cd "$APP_ROOT"
 
-  chown -R root:"$SERVICE_GROUP" "$RELEASE_DIR"
-  chmod -R o-rwx "$RELEASE_DIR"
-  chmod 0750 "$RELEASE_DIR/data"
-  chown -R "$SERVICE_USER":"$SERVICE_GROUP" "$RELEASE_DIR/apps/web/.next/cache"
-  chmod 0700 "$RELEASE_DIR/apps/web/.next/cache"
-fi
+  python3 -I scripts/stage_tracked_release.py verify "$RUNTIME_BASE" "$CURRENT_COMMIT" "$STAFF_APPROVED_TREE"
+)
+build_tracked_release
+
+chown -R root:"$SERVICE_GROUP" "$RELEASE_DIR"
+chmod -R o-rwx "$RELEASE_DIR"
+chmod 0750 "$RELEASE_DIR/data"
+chown -R "$SERVICE_USER":"$SERVICE_GROUP" "$RELEASE_DIR/apps/web/.next/cache"
+chmod 0700 "$RELEASE_DIR/apps/web/.next/cache"
 
 [[ -f "$RELEASE_DIR/apps/web/.next/standalone/server.js" ]] \
   || fail "staged standalone Next server is missing"
+
+for directory in "$RELEASE_DIR" "$RELEASE_DIR/api" "$RELEASE_DIR/core" \
+    "$RELEASE_DIR/apps/web/.next/standalone" "$RELEASE_DIR/apps/web/.next/standalone/.next/static" \
+    "$RELEASE_DIR/apps/web/.next/cache"; do
+  sudo -n -u "$SERVICE_USER" test -x "$directory" || fail "staged runtime service traversal denied"
+done
+for file in "$RELEASE_DIR/api/staff_published_portal.py" "$RELEASE_DIR/apps/web/.next/standalone/server.js"; do
+  sudo -n -u "$SERVICE_USER" test -r "$file" || fail "staged runtime service read denied"
+done
+sudo -n -u "$SERVICE_USER" test -x "$RELEASE_DIR/.venv-api/bin/python" || fail "staged Python execute denied"
+[[ "$(git rev-parse HEAD)" == "$STAFF_APPROVED_COMMIT" ]] || fail "checkout changed before activation"
 
 # The staged activator is the single authority for production cutover. It owns
 # runtime quiescence, web restart fencing, current-symlink mutation, systemd
