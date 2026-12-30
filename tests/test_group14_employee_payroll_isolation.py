@@ -65,7 +65,7 @@ class Group14EmployeePayrollIsolationTests(unittest.TestCase):
                 conn.commit()
 
     def payroll(self, user_id: int, *, forged_employee_id: int | None = None):
-        user = {"id": user_id, "role_key": "staff"}
+        user = {"id": user_id, "role_key": "staff", "session_version": 1}
         if forged_employee_id is not None:
             user["employee_id"] = forged_employee_id
         with patch.dict(os.environ, {"STAFF_PAYROLL_ENV": "test", "STAFF_PAYROLL_API_KEY": ""}):
@@ -100,7 +100,7 @@ class Group14EmployeePayrollIsolationTests(unittest.TestCase):
                 self.assertEqual(payroll_denied.exception.status_code, 403)
                 with get_conn(self.path) as conn:
                     with self.assertRaises(HTTPException) as self_service_denied:
-                        employee_for_user(conn, {"id": self.user_ids[0], "role_key": "staff"})
+                        employee_for_user(conn, {"id": self.user_ids[0], "role_key": "staff", "session_version": 1})
                 self.assertEqual(self_service_denied.exception.status_code, 403)
 
         with get_conn(self.path) as conn:
@@ -113,6 +113,44 @@ class Group14EmployeePayrollIsolationTests(unittest.TestCase):
         before = self.path.read_bytes()
         self.payroll(self.user_ids[0])
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_owner_relink_revokes_old_session_without_changing_payroll(self) -> None:
+        from api.security import session_users_from_payload
+        from api.staff_self_service import employee_for_user
+        from api.users import LinkUserEmployeeRequest, set_user_employee
+
+        uid = self.user_ids[0]
+        with get_conn(self.path) as conn:
+            conn.execute("UPDATE app_users SET employee_id=NULL WHERE id=?", (self.inactive_user_id,))
+            conn.commit()
+            prior_payroll = [tuple(r) for r in conn.execute("SELECT * FROM payroll_items ORDER BY id")]
+        with patch("api.users.DB_PATH", self.path), patch("api.users.require_owner", return_value={"id": 999, "display_name": "Synthetic Owner"}):
+            # A no-op link does not revoke active sessions.
+            set_user_employee(uid, LinkUserEmployeeRequest(employee_id=self.employee_ids[0]), None, None)
+            with get_conn(self.path) as conn:
+                session_users_from_payload(conn, {"sub": uid, "sv": 1})
+            # Unlink then link a different employee without changing pay or time logs.
+            set_user_employee(uid, LinkUserEmployeeRequest(employee_id=None), None, None)
+            with get_conn(self.path) as conn:
+                with self.assertRaises(HTTPException) as revoked:
+                    session_users_from_payload(conn, {"sub": uid, "sv": 1})
+                self.assertEqual(revoked.exception.status_code, 401)
+                with self.assertRaises(HTTPException) as stale:
+                    employee_for_user(conn, {"id": uid, "role_key": "staff", "session_version": 1})
+                self.assertEqual(stale.exception.status_code, 401)
+            with patch("api.my_payroll.DB_PATH", self.path), patch.dict(os.environ, {"STAFF_PAYROLL_ENV": "test", "STAFF_PAYROLL_API_KEY": ""}):
+                with self.assertRaises(HTTPException) as stale:
+                    my_payroll(user={"id": uid, "role_key": "staff", "session_version": 1}, x_api_key=None)
+                self.assertEqual(stale.exception.status_code, 401)
+            set_user_employee(self.user_ids[1], LinkUserEmployeeRequest(employee_id=None), None, None)
+            set_user_employee(uid, LinkUserEmployeeRequest(employee_id=self.employee_ids[1]), None, None)
+        with get_conn(self.path) as conn:
+            account, _ = session_users_from_payload(conn, {"sub": uid, "sv": 3})
+            self.assertEqual(account["employee_id"], self.employee_ids[1])
+            self.assertEqual(prior_payroll, [tuple(r) for r in conn.execute("SELECT * FROM payroll_items ORDER BY id")])
+        with patch("api.my_payroll.DB_PATH", self.path), patch.dict(os.environ, {"STAFF_PAYROLL_ENV": "test", "STAFF_PAYROLL_API_KEY": ""}):
+            result = my_payroll(user={"id": uid, "role_key": "staff", "session_version": 3}, x_api_key=None)
+        self.assertEqual(result["items"][0]["employee_id"], self.employee_ids[1])
 
 
 if __name__ == "__main__":

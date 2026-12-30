@@ -49,6 +49,7 @@ function ScheduleTable({ items, emptyText }: { items: StaffShift[]; emptyText: s
 }
 
 export function StaffShiftRequests({ employeeId, schedule, requests, coworkerShifts, publications, onChanged }: { employeeId: number; schedule: StaffShift[]; requests: StaffShiftRequest[]; coworkerShifts: StaffCoworkerShift[]; publications: StaffSchedulePublication[]; onChanged: () => Promise<void> }) {
+  const [actionError, setActionError] = useState<{ id: number; message: string } | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -65,6 +66,7 @@ export function StaffShiftRequests({ employeeId, schedule, requests, coworkerShi
     event.preventDefault();
     setBusy(true);
     setMessage("");
+    setActionError(null);
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
     const swapShiftId = Number(form.get("proposed_swap_shift_id") || 0) || null;
@@ -98,11 +100,12 @@ export function StaffShiftRequests({ employeeId, schedule, requests, coworkerShi
   async function act(operation: "withdraw_request" | "confirm_swap" | "decline_swap", requestId: number) {
     setBusy(true);
     setMessage("");
+    setActionError(null);
     try {
       await post({ operation, request_id: requestId });
       await onChanged();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Action failed.");
+      setActionError({ id: requestId, message: error instanceof Error ? error.message : "Action failed." });
     } finally {
       setBusy(false);
     }
@@ -111,6 +114,7 @@ export function StaffShiftRequests({ employeeId, schedule, requests, coworkerShi
   async function acknowledge(weekStart: string) {
     setBusy(true);
     setMessage("");
+    setActionError(null);
     try {
       await post({ operation: "acknowledge_schedule", week_start: weekStart });
       setMessage(`Schedule for week of ${weekStart} acknowledged.`);
@@ -164,7 +168,9 @@ export function StaffShiftRequests({ employeeId, schedule, requests, coworkerShi
           {requests.map((item) => {
             const waitingForMe = item.proposed_swap_employee_id === employeeId && item.status === "Swap Confirmation";
             const canWithdraw = item.employee_id === employeeId && ["Pending", "Swap Confirmation", "Emergency Review"].includes(item.status);
-            return <tr key={item.id}><td data-label="Request"><strong>{item.request_no}</strong><br /><span className="muted">{item.request_type} · {formatBusinessDateTime(item.submitted_at)}</span>{item.has_attachment ? <><br /><span className="muted">Attachment uploaded</span></> : null}</td><td data-label="Original">{item.original_date}<br />{item.original_start_time}–{item.original_end_time}</td><td data-label="Requested">{item.requested_date || "Same date"}<br />{item.requested_start_time || item.original_start_time}–{item.requested_end_time || item.original_end_time}{item.swap_employee_name ? <><br /><span className="muted">Swap: {item.swap_employee_name}</span></> : null}</td><td data-label="Reason">{item.reason}</td><td data-label="Status"><strong>{item.status}</strong>{item.decision_note ? <><br /><span className="muted">{item.decision_note}</span></> : null}</td><td data-label="Action">{waitingForMe ? <><button className="button small" disabled={busy} onClick={() => act("confirm_swap", item.id)}>Confirm swap</button><button className="button small secondary" disabled={busy} onClick={() => act("decline_swap", item.id)}>Decline swap</button></> : null}{canWithdraw ? <button className="button small secondary" disabled={busy} onClick={() => act("withdraw_request", item.id)}>Withdraw</button> : null}</td></tr>;
+            return <tr key={item.id}><td data-label="Request"><strong>{item.request_no}</strong><br /><span className="muted">{item.request_type} · {formatBusinessDateTime(item.submitted_at)}</span>{item.has_attachment ? <><br /><span className="muted">Attachment uploaded</span></> : null}</td><td data-label="Original">{item.original_date}<br />{item.original_start_time}–{item.original_end_time}</td><td data-label="Requested">{item.requested_date || "Same date"}<br />{item.requested_start_time || item.original_start_time}–{item.requested_end_time || item.original_end_time}{item.swap_employee_name ? <><br /><span className="muted">Swap: {item.swap_employee_name}</span></> : null}</td><td data-label="Reason">{item.reason}</td><td data-label="Status"><strong>{item.status}</strong>{item.decision_note ? <><br /><span className="muted">{item.decision_note}</span></> : null}</td><td data-label="Action">
+              {actionError?.id === item.id && <p role="alert" className="form-feedback is-error">{actionError.message}</p>}
+              {waitingForMe ? <><button className="button small" disabled={busy} onClick={() => act("confirm_swap", item.id)}>Confirm swap</button><button className="button small secondary" disabled={busy} onClick={() => act("decline_swap", item.id)}>Decline swap</button></> : null}{canWithdraw ? <button className="button small secondary" disabled={busy} onClick={() => act("withdraw_request", item.id)}>Withdraw</button> : null}</td></tr>;
           })}
           {!requests.length ? <tr><td colSpan={6}>No requests submitted.</td></tr> : null}
         </tbody></table></div>

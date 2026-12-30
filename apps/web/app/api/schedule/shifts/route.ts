@@ -1,4 +1,5 @@
 import { apiBaseUrl, backendHeaders } from "@/lib/backend";
+import { currentSession } from "@/lib/session";
 import { NextResponse } from "next/server";
 
 export async function GET() {
@@ -23,6 +24,16 @@ export async function POST(request: Request) {
   }
 
   const body = await request.json();
+  if (["overtime_list", "overtime_review_list", "overtime_submit", "overtime_decide", "overtime_withdraw"].includes(body.operation)) {
+    const session = await currentSession();
+    if (!session || session.id !== body.expected_actor_id || (session.employee_id ?? null) !== body.expected_employee_id) {
+      return NextResponse.json({ detail: "Account unavailable or changed. Reload this page." }, { status: 409 });
+    }
+    const review = body.operation === "overtime_review_list" || body.operation === "overtime_decide";
+    if ((session.is_impersonating && !body.operation.endsWith("_list")) || (review ? !["owner", "supervisor"].includes(session.role_key) : session.role_key !== "staff")) {
+      return NextResponse.json({ detail: "Use your own authorized account." }, { status: 403 });
+    }
+  }
   let path = "/api/v1/schedules/shifts";
   let payload: unknown = body;
   let method = "POST";
@@ -33,6 +44,19 @@ export async function POST(request: Request) {
   } else if (body.operation === "leave_request") {
     path = "/api/v1/me/leave-requests";
     payload = Object.fromEntries(Object.entries(body).filter(([key]) => key !== "operation"));
+  } else if (body.operation === "overtime_list" || body.operation === "overtime_review_list") {
+    path = body.operation === "overtime_list" ? "/api/v1/me/overtime-requests" : "/api/v1/schedule/overtime-requests";
+    method = "GET";
+    payload = null;
+  } else if (body.operation === "overtime_submit") {
+    path = "/api/v1/me/overtime-requests";
+    payload = { shift_id: body.shift_id, minutes: body.minutes, reason: body.reason, request_key: body.request_key };
+  } else if (body.operation === "overtime_withdraw") {
+    path = `/api/v1/me/overtime-requests/${Number(body.request_id)}/withdraw`;
+    payload = {};
+  } else if (body.operation === "overtime_decide") {
+    path = `/api/v1/schedule/overtime-requests/${Number(body.request_id)}/decision`;
+    payload = { decision: body.decision, reason: body.reason };
   } else if (body.operation === "withdraw_leave_request") {
     path = `/api/v1/me/leave-requests/${Number(body.request_id)}/withdraw`;
     payload = {};

@@ -82,7 +82,7 @@ class StaffPortalAttendancePrivacyTests(unittest.TestCase):
              patch.object(staff_published_portal, "DB_PATH", self.path), \
              patch.object(staff_self_service, "DB_PATH", self.path):
             response = staff_published_portal.published_self_service(
-                user={"id": self.users[0], "role_key": "staff", "employee_id": self.employees[1]}, x_api_key=None,
+                user={"id": self.users[0], "role_key": "staff", "session_version": 1, "employee_id": self.employees[1]}, x_api_key=None,
             )
         self.assertEqual(response["employee"]["id"], self.employees[0])
         self.assertEqual(len(response["schedule"]), 1)
@@ -100,7 +100,7 @@ class StaffPortalAttendancePrivacyTests(unittest.TestCase):
     def test_approved_hours_and_amounts_are_still_visible_on_own_payslip_not_draft(self):
         with patch.dict(os.environ, {"STAFF_PAYROLL_ENV": "test", "STAFF_PAYROLL_API_KEY": ""}), \
              patch.object(my_payroll, "DB_PATH", self.path):
-            response = my_payroll.my_payroll(user={"id": self.users[0], "role_key": "staff"}, x_api_key=None)
+            response = my_payroll.my_payroll(user={"id": self.users[0], "role_key": "staff", "session_version": 1}, x_api_key=None)
         self.assertEqual(len(response["items"]), 1)
         item = response["items"][0]
         self.assertEqual(item["status"], "Approved")

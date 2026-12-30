@@ -1,6 +1,6 @@
 import { MobileSection } from "@/components/MobileSection";
 import Link from "next/link";
-import { CalendarDays, Sun, Clock3, ReceiptText } from "lucide-react";
+import { CalendarDays, CalendarClock, ClipboardList, Sun, Clock3, ReceiptText, WalletCards, FileCheck2 } from "lucide-react";
 import { redirect } from "next/navigation";
 import { Shell } from "@/components/Shell";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -71,10 +71,14 @@ export default async function MyPortalPage() {
         </header>
 
         <nav className="staff-quick-grid" aria-label="Staff portal sections">
-          <a className="staff-quick-link" href="#my-schedule"><CalendarDays size={22} strokeWidth={1.7} aria-hidden="true" /><strong>My schedule</strong><span>Published shifts and change requests</span></a>
+          <a className="staff-quick-link" href="#my-schedule"><CalendarDays size={22} strokeWidth={1.7} aria-hidden="true" /><strong>My schedule</strong><span>Published shifts</span></a>
+          <a className="staff-quick-link" href="#my-requests"><ClipboardList size={22} strokeWidth={1.7} aria-hidden="true" /><strong>Shift requests</strong><span>Request a change or swap</span></a>
+          <a className="staff-quick-link" href="#overtime-requests"><CalendarClock size={22} strokeWidth={1.7} aria-hidden="true" /><strong>Overtime</strong><span>Request and track approval</span></a>
           <a className="staff-quick-link" href="#my-leave"><Sun size={22} strokeWidth={1.7} aria-hidden="true" /><strong>Leave</strong><span>Balances, requests, and history</span></a>
           <a className="staff-quick-link" href="#my-attendance"><Clock3 size={22} strokeWidth={1.7} aria-hidden="true" /><strong>Approved hours</strong><span>Regular and overtime hours</span></a>
           <a className="staff-quick-link" href="#my-payslips"><ReceiptText size={22} strokeWidth={1.7} aria-hidden="true" /><strong>Payslips</strong><span>Approved and paid payroll</span></a>
+          <a className="staff-quick-link" href="#my-cash-advances"><WalletCards size={22} strokeWidth={1.7} aria-hidden="true" /><strong>Cash advances</strong><span>Balances and repayment plans</span></a>
+          <a className="staff-quick-link" href="#my-hr-records"><FileCheck2 size={22} strokeWidth={1.7} aria-hidden="true" /><strong>HR records</strong><span>Records shared with you</span></a>
         </nav>
 
         <MobileSection title="Pay summary" description={latest ? `Latest net pay ${peso(latest.net_pay)}` : "No approved payroll yet"}><section className="staff-summary">
@@ -84,7 +88,7 @@ export default async function MyPortalPage() {
           <div className="staff-summary-card"><span>Latest approved hours</span><strong>{latest ? `${numberText(latest.regular_hours)}h` : "—"}</strong><small>{latest && hasHours(latest.approved_ot_hours) ? `${numberText(latest.approved_ot_hours)} OT hours` : "Regular hours"}</small></div>
         </section></MobileSection>
 
-        <StaffSelfServicePanel />
+        <StaffSelfServicePanel actorId={session.id} readOnly={Boolean(session.is_impersonating)} />
 
         <MobileSection title="My payslips" description={`${payroll.items.length} available · Approved employee copies`}><section className="staff-payslip-panel" id="my-payslips">
           <header><div><h2>My payslips</h2><p>Only approved or paid payroll is available here.</p></div><StatusBadge label={`${payroll.items.length} visible`} tone="ok" /></header>

@@ -94,7 +94,9 @@ def ensure_schema(conn) -> None:
 
 
 def employee_for_user(conn, user: dict[str, Any]) -> dict[str, Any]:
-    account = fetchone(conn, "SELECT employee_id FROM app_users WHERE id=? AND active=1", (user.get("id"),))
+    account = fetchone(conn, "SELECT employee_id, session_version FROM app_users WHERE id=? AND active=1", (user.get("id"),))
+    if account and user.get("session_version") != int(account.get("session_version") or 1):
+        raise HTTPException(status_code=401, detail="Session has been revoked.")
     employee_id = int(account.get("employee_id") or 0) if account else 0
     if not employee_id:
         raise HTTPException(status_code=403, detail="Account is not linked to an employee record.")
