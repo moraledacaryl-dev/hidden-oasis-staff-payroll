@@ -114,9 +114,9 @@ export function StaffSelfServicePanel({ actorId, readOnly }: { actorId: number; 
     await load();
   }
 
-  if (error) return <section className="staff-section"><div className="staff-section-body"><strong>Self-service unavailable</strong><p className="muted">{error}</p><button className="button small" type="button" onClick={() => void load()}>Retry</button></div></section>;
-  if (!data) return <section className="staff-section"><div className="staff-section-body"><p className="muted">Loading staff workspace…</p></div></section>;
-  if (!data.employee) return <section className="staff-section"><div className="staff-section-body"><strong>Employee account not linked</strong><p className="muted">Ask an administrator to link this account to the correct employee record.</p></div></section>;
+  if (error) return <section id="my-schedule" className="staff-section"><div className="staff-section-body"><strong>Self-service unavailable</strong><p className="muted">{error}</p><button className="button small" type="button" onClick={() => void load()}>Retry</button></div></section>;
+  if (!data) return <section id="my-schedule" className="staff-section"><div className="staff-section-body"><p className="muted">Loading staff workspace…</p></div></section>;
+  if (!data.employee) return <section id="my-schedule" className="staff-section"><div className="staff-section-body"><strong>Employee account not linked</strong><p className="muted">Ask an administrator to link this account to the correct employee record.</p></div></section>;
 
   const pendingLeave = data.leave_requests.filter((item) => item.status === "Pending").length;
   const openAdvances = data.cash_advances.filter((item) => Number(item.remaining_balance || 0) > 0).length;

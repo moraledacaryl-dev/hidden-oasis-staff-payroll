@@ -85,6 +85,14 @@ function harness({ day, mobile = true, search = "" } = {}) {
     get root() { return renderer.root; },
     get editor() { return renderer.root.findByType(Editor).props; },
     get selectedDay() { return renderer.root.findByProps({ id: "schedule-phone-date" }).props.value; },
+    async mountStaff(clientRequest) {
+      modules["@/lib/client-request"] = { clientRequest };
+      for (const name of ["OvertimeRequestPanel", "MobileSection", "StatusBadge", "StaffShiftRequests"]) {
+        modules[`@/components/${name}`] = { [name]: empty };
+      }
+      const { StaffSelfServicePanel } = load("components/StaffSelfServicePanel.tsx");
+      await act(async () => { renderer = create(React.createElement(StaffSelfServicePanel, { actorId: 1, readOnly: false })); });
+    },
     async mount(changes = {}) { props = { ...props, ...changes }; await act(async () => { renderer = create(tree()); }); },
     async update(changes = {}) { props = { ...props, ...changes }; await act(async () => renderer.update(tree())); },
     async choose(value) { await act(async () => renderer.root.findByProps({ id: "schedule-phone-date" }).props.onChange({ target: { value } })); },
@@ -234,4 +242,29 @@ test("overtime route checks the current account and employee before forwarding a
     { url: "https://fictional.invalid/api/v1/schedule/overtime-requests/42/decision", method: "POST",
       body: JSON.stringify({ decision: "Rejected", reason: "Published shift changed" }) },
   ]);
+});
+
+test("My schedule targets the current panel during loading, outage and retry", async () => {
+  for (const linked of [true, false]) {
+    const app = harness();
+    let respond;
+    const target = () => {
+      const matches = app.root.findAllByProps({ id: "my-schedule" });
+      assert.equal(matches.length, 1);
+      return matches[0];
+    };
+    await app.mountStaff(() => new Promise(resolve => { respond = resolve; }));
+    assert.match(target().findByType("p").children.join(""), /Loading/);
+    await act(async () => respond({ ok: false, json: async () => ({ detail: "Unavailable" }) }));
+    const retry = target().findByType("button");
+    assert.equal(retry.children[0], "Retry");
+    await act(async () => retry.props.onClick());
+    assert.match(target().findByType("p").children.join(""), /Loading/);
+    await act(async () => respond({ ok: true, json: async () => ({
+      employee: linked ? employee : null, schedule: [], leave_balances: [], leave_requests: [], cash_advances: [], hr_records: [],
+    }) }));
+    if (linked) assert.equal(target().children[0].props.employeeId, employee.id);
+    else assert.match(target().findByType("strong").children.join(""), /not linked/);
+    await app.close();
+  }
 });
