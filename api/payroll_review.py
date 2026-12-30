@@ -7,6 +7,7 @@ from fastapi import APIRouter, Header, HTTPException
 
 from api.payroll_drafts import must_be_payroll_user, totals
 from core.db import DB_PATH, fetchall, fetchone, get_conn
+from core.money import money
 
 router = APIRouter(prefix="/api/v1")
 
@@ -296,335 +297,93 @@ def _cash_advance_run_check(
     period_start: str,
     period_end: str,
 ) -> dict[str, Any]:
+    """Read-only candidate rows, reconciled to the same saved plan as payment."""
+    from api.cash_advance_service import calculate_balance
+    from api.payroll_review_aggregate import normalize_cash_advance_run_check
+
     run = fetchone(
-        conn,
-        "SELECT status FROM payroll_runs WHERE id=?",
-        (run_id,),
+        conn, "SELECT status,period_end,payout_date FROM payroll_runs WHERE id=?", (run_id,),
     ) or {}
+    paid_run = str(run.get("status") or "") in {"Paid", "Locked", "Released"}
+    # Match the authoritative paid path: an advance issued by payday can
+    # be eligible even if it was issued after the attendance cutoff.
+    try:
+        eligibility_date = max(
+            date.fromisoformat(str(run.get("period_end") or "")[:10]),
+            date.fromisoformat(str(run.get("payout_date") or "")[:10]),
+        ).isoformat()
+    except (ValueError, TypeError):
+        eligibility_date = period_end
 
-    run_status = str(run.get("status") or "")
-    paid_run = run_status in {
-        "Paid",
-        "Locked",
-        "Released",
-    }
-
-    # Exact manually selected cash advance allocations for this run.
-    explicit_rows = fetchall(
+    advances = fetchall(
         conn,
         """
-        SELECT
-            employee_id,
-            cash_advance_id,
-            COALESCE(cash_advance_amount,0) AS amount
-        FROM payroll_item_adjustments
-        WHERE payroll_run_id=?
-          AND cash_advance_id IS NOT NULL
-          AND COALESCE(cash_advance_amount,0)>0
-        """,
-        (run_id,),
-    )
-
-    explicit_by_advance = {
-        int(row.get("cash_advance_id") or 0): round(
-            float(row.get("amount") or 0),
-            2,
-        )
-        for row in explicit_rows
-    }
-
-    explicit_by_employee: dict[int, float] = {}
-    for row in explicit_rows:
-        employee_id = int(row.get("employee_id") or 0)
-        explicit_by_employee[employee_id] = round(
-            explicit_by_employee.get(employee_id, 0.0)
-            + float(row.get("amount") or 0),
-            2,
-        )
-
-    payroll_items = fetchall(
-        conn,
-        """
-        SELECT
-            employee_id,
-            COALESCE(cash_advance_deduction,0) AS deduction
-        FROM payroll_items
-        WHERE payroll_run_id=?
-        """,
-        (run_id,),
-    )
-
-    # Any amount not tied to an explicit manual selection is an automatic
-    # payroll deduction. Allocate it FIFO across eligible advances.
-    automatic_remaining = {
-        int(row.get("employee_id") or 0): round(
-            max(
-                0.0,
-                float(row.get("deduction") or 0)
-                - explicit_by_employee.get(
-                    int(row.get("employee_id") or 0),
-                    0.0,
-                ),
-            ),
-            2,
-        )
-        for row in payroll_items
-    }
-
-    advance_rows = fetchall(
-        conn,
-        """
-        SELECT
-            ca.id AS cash_advance_id,
-            ca.employee_id,
-            e.full_name AS name,
-            COALESCE(
-                ca.advance_date,
-                ca.request_date
-            ) AS advance_date,
-            COALESCE(ca.amount,0) AS original_amount,
-            COALESCE(
-                ca.remaining_balance,
-                ca.outstanding_balance,
-                ca.amount,
-                0
-            ) AS current_balance,
-            COALESCE(
-                ca.deduction_per_payroll,
-                ca.repayment_per_cutoff,
-                ca.custom_next_deduction,
-                0
-            ) AS scheduled_deduction,
-            COALESCE(r.amount,0) AS posted_repayment,
-            r.id AS repayment_id,
-            ca.reason,
-            COALESCE(ca.status,'') AS advance_status,
-            COALESCE(
-                ca.repayment_method,
-                'Payroll deduction'
-            ) AS repayment_method
+        SELECT ca.id AS cash_advance_id, ca.employee_id, e.full_name AS name,
+               COALESCE(ca.advance_date, ca.request_date) AS advance_date,
+               COALESCE(ca.amount,0) AS original_amount,
+               COALESCE(ca.remaining_balance,ca.outstanding_balance,ca.amount,0) AS current_balance,
+               COALESCE(r.amount,0) AS posted_repayment, r.id AS repayment_id,
+               ca.reason, COALESCE(ca.status,'') AS advance_status,
+               COALESCE(ca.repayment_method,'Payroll deduction') AS repayment_method,
+               CASE WHEN COALESCE(ca.status,'') NOT IN ('Cancelled','Rejected','Void','Voided')
+                 AND lower(COALESCE(ca.repayment_method,'Payroll deduction')) LIKE '%payroll%'
+                 AND date(COALESCE(ca.advance_date,ca.request_date)) <= date(?)
+                 AND (NULLIF(TRIM(COALESCE(ca.released_at,'')), '') IS NULL
+                      OR date(ca.released_at) <= date(?))
+                 THEN 1 ELSE 0 END AS eligible
         FROM cash_advances ca
-        LEFT JOIN employees e
-          ON e.id=ca.employee_id
-        LEFT JOIN cash_advance_repayments r
-          ON r.cash_advance_id=ca.id
-         AND r.payroll_run_id=?
-         AND COALESCE(r.active,1)=1
-        WHERE COALESCE(ca.status,'') NOT IN (
-                'Cancelled',
-                'Rejected',
-                'Void',
-                'Voided'
-              )
-          AND date(
-                COALESCE(
-                    ca.advance_date,
-                    ca.request_date
-                )
-              ) <= date(?)
-          AND (
-                COALESCE(
-                    ca.remaining_balance,
-                    ca.outstanding_balance,
-                    ca.amount,
-                    0
-                ) > 0
-                OR r.id IS NOT NULL
-                OR ca.id IN (
-                    SELECT cash_advance_id
-                    FROM payroll_item_adjustments
-                    WHERE payroll_run_id=?
-                      AND cash_advance_id IS NOT NULL
-                      AND COALESCE(cash_advance_amount,0)>0
-                )
-              )
-        ORDER BY
-            e.full_name,
-            date(
-                COALESCE(
-                    ca.advance_date,
-                    ca.request_date
-                )
-            ),
-            ca.id
+        LEFT JOIN employees e ON e.id=ca.employee_id
+        LEFT JOIN cash_advance_repayments r ON r.cash_advance_id=ca.id
+          AND r.payroll_run_id=? AND COALESCE(r.active,1)=1
+        WHERE r.id IS NOT NULL OR (
+            COALESCE(ca.status,'') NOT IN ('Cancelled','Rejected','Void','Voided')
+            AND date(COALESCE(ca.advance_date,ca.request_date)) <= date(?)
+        )
+        ORDER BY e.full_name,date(COALESCE(ca.advance_date,ca.request_date)),ca.id
         """,
-        (run_id, period_end, run_id),
+        (eligibility_date, eligibility_date, run_id, eligibility_date),
     )
-
     rows: list[dict[str, Any]] = []
-    expected_total = 0.0
-    applied_total = 0.0
-    issue_count = 0
-
-    for row in advance_rows:
-        advance_id = int(
-            row.get("cash_advance_id") or 0
+    for advance in advances:
+        advance_id = int(advance["cash_advance_id"])
+        # Do not persist, repair, or reserve balances from the review endpoint.
+        # Draft eligibility uses the same ledger-derived balance as payment.
+        balance = money(
+            advance["current_balance"] if paid_run else
+            calculate_balance(conn, advance_id).get("balance") or 0
         )
-        employee_id = int(
-            row.get("employee_id") or 0
-        )
-        repayment_method = str(
-            row.get("repayment_method")
-            or "Payroll deduction"
-        ).strip()
-        manual_repayment = (
-            "manual" in repayment_method.lower()
-        )
-
-        posted = round(
-            float(row.get("posted_repayment") or 0),
-            2,
-        )
-        current_balance = round(
-            float(row.get("current_balance") or 0),
-            2,
-        )
-
-        # A posted repayment has already reduced the live balance.
-        balance_before_run = round(
-            current_balance + posted,
-            2,
-        )
-
-        scheduled = round(
-            float(row.get("scheduled_deduction") or 0),
-            2,
-        )
-
-        selected_explicitly = advance_id in explicit_by_advance
-
-        if manual_repayment:
-            # Manual repayment balances are displayed for reference only.
-            # They must never be allocated into payroll automatically.
-            applied = 0.0
-            expected = 0.0
-        elif paid_run:
-            # Historical paid runs are validated against posted repayments.
-            applied = posted
-            expected = round(
-                min(balance_before_run, scheduled)
-                if posted > 0 and scheduled > 0
-                else posted,
-                2,
-            )
-        elif selected_explicitly:
-            # Manual adjustment selected this exact cash advance.
-            applied = round(
-                min(
-                    explicit_by_advance[advance_id],
-                    balance_before_run,
-                ),
-                2,
-            )
-            expected = applied
-        else:
-            # Automatic deductions are allocated FIFO. An open advance that
-            # receives no allocation remains visible as NOT SELECTED.
-            remaining = automatic_remaining.get(
-                employee_id,
-                0.0,
-            )
-            applied = round(
-                min(
-                    remaining,
-                    balance_before_run,
-                    scheduled,
-                )
-                if remaining > 0 and scheduled > 0
-                else 0.0,
-                2,
-            )
-            automatic_remaining[employee_id] = round(
-                max(0.0, remaining - applied),
-                2,
-            )
-            expected = applied
-
-        if manual_repayment:
-            status = "MANUAL REPAYMENT"
-            issue = False
-        elif not paid_run and applied <= 0:
-            status = "NOT SELECTED"
-            issue = False
-        elif paid_run and posted <= 0:
-            status = "NOT APPLIED"
-            issue = True
-        elif applied + 0.005 < expected:
-            status = "PARTIAL"
-            issue = True
-        elif applied > expected + 0.005:
-            status = "OVER"
-            issue = True
-        else:
-            # For unpaid runs, APPLIED means included in this payroll only.
-            status = "APPLIED"
-            issue = False
-
-        if issue:
-            issue_count += 1
-
-        expected_total += expected
-        applied_total += applied
-
-        balance_after_run = (
-            current_balance
-            if paid_run
-            else max(
-                0.0,
-                balance_before_run - applied,
-            )
-        )
-
+        posted = money(advance.get("posted_repayment") or 0)
+        if balance <= 0 and not advance.get("repayment_id"):
+            continue
+        employee_id = int(advance["employee_id"])
+        before = money(balance + posted) if paid_run else balance
         rows.append({
             "employee_id": employee_id,
-            "name": (
-                row.get("name")
-                or f"Employee {employee_id}"
-            ),
+            "name": advance.get("name") or f"Employee {employee_id}",
             "cash_advance_id": advance_id,
-            "repayment_id": row.get("repayment_id"),
-            "advance_date": row.get("advance_date"),
-            "original_amount": round(
-                float(row.get("original_amount") or 0),
-                2,
-            ),
-            "balance_before_run": balance_before_run,
-            "expected": expected,
-            "applied": applied,
-            "balance_after_run": round(
-                balance_after_run,
-                2,
-            ),
-            "status": status,
-            "advance_status": row.get(
-                "advance_status"
-            ),
-            "repayment_method": repayment_method,
-            "reason": row.get("reason"),
+            "repayment_id": advance.get("repayment_id"),
+            "posted_repayment": posted,
+            "advance_date": advance.get("advance_date"),
+            "original_amount": money(advance.get("original_amount") or 0),
+            "balance_before_run": before,
+            "expected": posted if paid_run else 0.0,
+            "applied": posted if paid_run else 0.0,
+            "balance_after_run": balance,
+            "status": "APPLIED" if paid_run and posted > 0 else "NOT SELECTED",
+            "advance_status": advance.get("advance_status"),
+            "repayment_method": advance.get("repayment_method"),
+            "reason": advance.get("reason"),
+            "eligible": bool(advance.get("eligible")),
         })
-
-    return {
-        "expected_total": round(
-            expected_total,
-            2,
-        ),
-        "applied_total": round(
-            applied_total,
-            2,
-        ),
-        "issue_count": issue_count,
-        "status": (
-            "OK"
-            if issue_count == 0
-            else "Needs Review"
-        ),
+    return normalize_cash_advance_run_check(conn, run_id, {
         "rows": rows,
-        "source": (
-            "posted_repayments"
-            if paid_run
-            else "current_run_deductions"
-        ),
-    }
+        "source": "posted_repayments" if paid_run else "current_run_deductions",
+    })
+
+
+# Already normalized here, so the startup compatibility installer must not
+# wrap this function a second time.
+_cash_advance_run_check._aggregate_cash_review = True
 
 
 @router.get("/payroll/runs/{run_id}/review")

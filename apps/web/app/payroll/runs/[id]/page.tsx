@@ -107,6 +107,7 @@ export default async function PayrollRunReviewPage({
   }).cash_advance_audit;
   const auditRows = Array.isArray(audit?.rows) ? audit.rows : [];
   const auditIssues = Number(audit?.issue_count || 0);
+  const auditAdvanceCount = auditRows.filter((row) => row.cash_advance_id != null).length;
   return (
     <Shell allowedRoles={["owner", "payroll"]}>
       <div className="page"><PayrollReviewAccordion>
@@ -213,7 +214,7 @@ export default async function PayrollRunReviewPage({
                 <div>
                   <span className="cash-advance-eyebrow">Run-level deduction check</span>
                   <h2>Cash advances applied this payroll</h2>
-                  <p>{auditRows.length} cash advances · {peso(audit.applied_total)} applied · {auditIssues} issue{auditIssues === 1 ? "" : "s"}</p>
+                  <p>{auditAdvanceCount} cash advances · {peso(audit.applied_total)} applied · {auditIssues} issue{auditIssues === 1 ? "" : "s"}</p>
                 </div>
                 <div className="cash-advance-summary-right">
                   <StatusBadge label={auditIssues ? "Needs Review" : "OK"} tone={auditIssues ? "danger" : "ok"} />
@@ -223,12 +224,12 @@ export default async function PayrollRunReviewPage({
             </summary>
 
             <div className="cash-advance-content">
-              <p className="cash-advance-description">Payroll-deduction advances dated {run.period_start} to {run.period_end}. You do not need to open each employee to verify them.</p>
+              <p className="cash-advance-description">Review eligible advances for this run, including advances issued by payday. Unpaid runs show planned deductions; paid runs show posted repayments.</p>
 
               <section className="cash-advance-stats">
               <div><span>Expected</span><strong>{peso(audit.expected_total)}</strong></div>
               <div><span>Applied</span><strong>{peso(audit.applied_total)}</strong></div>
-              <div><span>Cash advances</span><strong>{auditRows.length}</strong></div>
+              <div><span>Cash advances</span><strong>{auditAdvanceCount}</strong></div>
               <div><span>Issues</span><strong>{auditIssues}</strong></div>
               </section>
 
@@ -271,7 +272,7 @@ export default async function PayrollRunReviewPage({
                 </table>
               </div>
               ) : (
-                <p className="cash-advance-empty">No payroll-deduction cash advances dated inside this payroll period.</p>
+                <p className="cash-advance-empty">No payroll-deduction cash advances to review for this run.</p>
               )}
             </div>
           </ReviewAccordionDetails>
