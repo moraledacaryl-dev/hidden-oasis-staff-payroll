@@ -177,6 +177,9 @@ build_tracked_release() (
   mkdir -p "$RELEASE_DIR/data"
 
   python3 -m venv --copies "$RELEASE_DIR/.venv-api"
+  # venv copies script template modes independently of umask. Lock down the
+  # fresh environment before executing pip. Still verify every built entry.
+  chmod -R go-w "$RELEASE_DIR/.venv-api/bin"
   "$RELEASE_DIR/.venv-api/bin/python" -m pip install --upgrade pip
   "$RELEASE_DIR/.venv-api/bin/pip" install -r "$RELEASE_DIR/requirements-api.txt"
   "$RELEASE_DIR/.venv-api/bin/pip" check

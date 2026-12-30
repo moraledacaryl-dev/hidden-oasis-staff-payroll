@@ -98,6 +98,10 @@ class StageTests(unittest.TestCase):
             path.touch()
             self.helper('verify', error=error)
             path.unlink()
+        template = self.stage / '.venv-api/bin/activate'
+        template.chmod(0o666)
+        self.helper('verify', error='World-writable stage entry')
+        template.chmod(0o640)
         link = self.stage / 'apps/web/.next/external'
         link.symlink_to(self.repo)
         self.helper('verify', error='External stage symlink')
