@@ -87,7 +87,7 @@ export function LoginForm({ logoutPending = false, priorReference = null }: { lo
         <h1>{logoutPending ? "Sign-out pending" : "Previous session"}</h1>
         <p role="status">{logoutPending ? "This browser is locked. Server sign-out has not been confirmed. Retry before the next employee signs in." : "Finish signing out the previous browser session before signing in."}</p>
         <button className="primary-button" disabled={busy} type="button" onClick={finishLogout}>{busy ? "Signing out…" : logoutPending ? "Retry secure sign-out" : "Sign out previous session"}</button>
-        {priorReference && !logoutPending ? <a className="button ghost" href="/">Return to current account</a> : null}
+        {priorReference && !logoutPending ? <button className="button ghost" type="button" onClick={() => window.location.replace("/")}>Return to current account</button> : null}
         {error ? <p className="badge danger" role="alert">{error}</p> : null}
       </section>
     );
