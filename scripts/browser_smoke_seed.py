@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import time
+import secrets
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -276,7 +277,14 @@ def main() -> int:
         )
         for role, user_id in user_ids.items()
     }
-    print(json.dumps({"tokens": tokens, "payroll_run_id": payroll_run_id}, separators=(",", ":"), sort_keys=True))
+    logout_tokens = {
+        viewport: sign_payload({
+            "sub": user_ids["staff"], "role": "staff", "sv": 1,
+            "jti": secrets.token_urlsafe(32), "exp": issued_at + SESSION_TTL_SECONDS,
+        })
+        for viewport in ("desktop", "mobile")
+    }
+    print(json.dumps({"tokens": tokens, "payroll_run_id": payroll_run_id, "logout_tokens": logout_tokens}, separators=(",", ":"), sort_keys=True))
     return 0
 
 
