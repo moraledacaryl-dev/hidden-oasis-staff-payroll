@@ -272,8 +272,23 @@ def enqueue_payload(conn, event_type: str, external_id: str, source_type: str, s
     return int(row["id"])
 
 
-def enqueue_payroll_run(conn, run_id: int) -> int:
+def enqueue_payroll_run(conn, run_id: int, *, transactional: bool = False) -> int:
     payload = build_payroll_run_payload(conn, run_id)
+    if transactional:
+        from core.integration_outbox import enqueue_event
+        if not conn.in_transaction or payload["event_type"] != "payroll.run.paid":
+            raise RuntimeError("Transactional payroll event requires a paid snapshot inside the payment transaction.")
+        existing = fetchone(
+            conn, "SELECT id FROM integration_outbox WHERE destination='accounting' AND external_source=? AND external_id=?",
+            (EXTERNAL_SOURCE, payload["external_id"]),
+        )
+        if existing:
+            raise ValueError("A paid Accounting event already exists for this approved run; reconcile before retrying.")
+        return enqueue_event(
+            conn, destination="accounting", event_type=payload["event_type"],
+            external_source=EXTERNAL_SOURCE, external_id=payload["external_id"],
+            source_type="Payroll Run", source_id=run_id, payload=payload, schema_ready=True,
+        )
     return enqueue_payload(conn, payload["event_type"], payload["external_id"], "Payroll Run", run_id, payload)
 
 

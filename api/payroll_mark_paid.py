@@ -35,6 +35,10 @@ def mark_payroll_run_paid(
         raise HTTPException(status_code=422, detail="Type MARK PAID to confirm.")
     conn = get_conn(DB_PATH)
     try:
+        # Serialize the approved-state read, exact repayment plan, ledger
+        # writes and Accounting event against competing payment/receipt writes.
+        # Runtime startup has initialized both schemas.
+        conn.execute("BEGIN IMMEDIATE")
         run = fetchone(conn, "SELECT * FROM payroll_runs WHERE id=?", (run_id,))
         if not run:
             raise HTTPException(status_code=404, detail="Payroll run not found.")
@@ -91,7 +95,7 @@ def mark_payroll_run_paid(
             )
 
         try:
-            apply_payroll_cash_advance_repayments(conn, run_id, actor=actor, reference=reference)
+            apply_payroll_cash_advance_repayments(conn, run_id, actor=actor, reference=reference, transactional=True)
         except ValueError as exc:
             conn.rollback()
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -109,12 +113,14 @@ def mark_payroll_run_paid(
         create_accounting_queue_for_payroll(conn, run_id)
         try:
             from core.integration_accounting import enqueue_payroll_run
-            enqueue_payroll_run(conn, run_id)
+            enqueue_payroll_run(conn, run_id, transactional=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:
-            conn.execute(
-                "INSERT INTO audit_logs(actor, action, table_name, record_id, details, created_at) VALUES(?,?,?,?,?,?)",
-                (actor, "Payroll integration event creation failed", "payroll_runs", run_id, str(exc), paid_at),
-            )
+            raise HTTPException(
+                status_code=503,
+                detail="Accounting review event could not be recorded. Payroll remains Approved; retry after recovery.",
+            ) from exc
         conn.execute(
             "INSERT INTO audit_logs(actor, action, table_name, record_id, details, created_at) VALUES(?,?,?,?,?,?)",
             (actor, "Payroll status changed from Approved to Paid", "payroll_runs", run_id, reference or "", paid_at),
@@ -123,7 +129,7 @@ def mark_payroll_run_paid(
         updated = fetchone(conn, "SELECT * FROM payroll_runs WHERE id=?", (run_id,)) or {}
         updated["totals"] = totals(conn, run_id)
         return {"ok": True, "run": updated, "mode": "marked_paid_with_cash_advance_repayments"}
-    except HTTPException:
+    except Exception:
         conn.rollback()
         raise
     finally:
