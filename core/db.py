@@ -15,12 +15,16 @@ def get_conn(db_path: Path | str = DB_PATH) -> sqlite3.Connection:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     timeout_seconds = max(1.0, float(os.getenv("STAFF_PAYROLL_DB_TIMEOUT_SECONDS", "15")))
     conn = sqlite3.connect(str(db_path), timeout=timeout_seconds, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute(f"PRAGMA busy_timeout = {int(timeout_seconds * 1000)}")
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute("PRAGMA synchronous = NORMAL")
-    return conn
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute(f"PRAGMA busy_timeout = {int(timeout_seconds * 1000)}")
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        return conn
+    except Exception:
+        conn.close()
+        raise
 
 
 def now_iso() -> str:
