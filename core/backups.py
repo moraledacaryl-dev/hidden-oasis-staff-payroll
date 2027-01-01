@@ -82,7 +82,7 @@ def _mtime_iso(path: Path) -> str:
     return utc_iso(datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc))
 
 
-def create_backup(db_path: Path | str = DB_PATH) -> dict[str, Any]:
+def create_backup(db_path: Path | str = DB_PATH, *, preserve_existing: bool = False) -> dict[str, Any]:
     source = Path(db_path).expanduser()
     if not source.exists():
         raise FileNotFoundError(f"Database not found: {source}")
@@ -104,7 +104,8 @@ def create_backup(db_path: Path | str = DB_PATH) -> dict[str, Any]:
 
     target.chmod(0o600)
     offsite_path = _copy_offsite(target)
-    _apply_retention(directory)
+    if not preserve_existing:
+        _apply_retention(directory)
 
     return {
         "name": target.name,
@@ -166,7 +167,7 @@ def _safe_archive_name(path: Path, used: set[str]) -> str:
         index += 1
 
 
-def create_backup_package(db_path: Path | str = DB_PATH) -> dict[str, Any]:
+def create_backup_package(db_path: Path | str = DB_PATH, *, preserve_existing: bool = False) -> dict[str, Any]:
     """Create an operational package containing a consistent SQLite copy plus uploaded staff documents."""
     source = Path(db_path).expanduser()
     if not source.exists():
@@ -204,7 +205,8 @@ def create_backup_package(db_path: Path | str = DB_PATH) -> dict[str, Any]:
 
     target.chmod(0o600)
     offsite_path = _copy_offsite(target)
-    _apply_retention(directory)
+    if not preserve_existing:
+        _apply_retention(directory)
     return {
         "name": target.name,
         "path": str(target),
