@@ -72,6 +72,45 @@ class ReceptionStaffingTests(unittest.TestCase):
         db.close()
 
 
+    def test_conflicting_sources_hold_only_that_person_and_keep_schedule(self):
+        now = datetime(2026, 12, 27, 1, tzinfo=rs.MANILA)
+        for start, end in (("00:00", "00:15"), ("00:10", "00:20"), ("00:10", None),
+                           ("00:00", None), ("00:00", "00:10")):
+            with self.subTest(start=start, end=end):
+                db = fixture()
+                self.addCleanup(db.close)
+                db.execute("PRAGMA query_only=OFF")
+                db.execute("""INSERT INTO time_logs VALUES
+                    (5,2,'2026-12-27',?,?,'manual','Manual','Approved','00:45',0,'private')""", (start, end))
+                db.execute("PRAGMA query_only=ON")
+                result = rs.build_reception_staffing(db, now)
+                self.assertEqual(result, rs.build_reception_staffing(db, now))
+                self.assertEqual([r["source_staff_id"] for r in result["attendance"]["records"]], [1])
+                self.assertEqual(len(result["schedule"]["shifts_today"]), 2)
+
+    def test_touching_splits_and_final_open_record_survive_out_of_order_input(self):
+        db = fixture()
+        self.addCleanup(db.close)
+        db.execute("PRAGMA query_only=OFF")
+        db.execute("""INSERT INTO time_logs VALUES
+            (5,2,'2026-12-27','00:40',NULL,'manual','Manual','Approved','00:41',0,'private'),
+            (6,2,'2026-12-27','00:15','00:30','manual','Manual','Approved','00:31',0,'private')""")
+        db.execute("PRAGMA query_only=ON")
+        result = rs.build_reception_staffing(db, datetime(2026, 12, 27, 1, tzinfo=rs.MANILA))
+        self.assertEqual(len(result["attendance"]["records"]), 4)
+
+    def test_all_conflicting_records_are_unverified(self):
+        db = fixture()
+        self.addCleanup(db.close)
+        db.execute("PRAGMA query_only=OFF")
+        db.execute("UPDATE time_logs SET attendance_status='Pending' WHERE employee_id=2")
+        db.execute("""INSERT INTO time_logs VALUES
+            (5,1,'2026-12-27','00:40',NULL,'manual','Manual','Approved','00:41',0,'private')""")
+        db.execute("PRAGMA query_only=ON")
+        result = rs.build_reception_staffing(db, datetime(2026, 12, 27, 1, tzinfo=rs.MANILA))
+        self.assertEqual(result["attendance"]["state"], "unverified")
+        self.assertIsNone(result["attendance"]["records"])
+
     def test_local_scope_credential_and_no_cache(self):
         app = FastAPI()
         app.include_router(rs.router)
