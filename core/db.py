@@ -161,6 +161,26 @@ def run_schema_migrations(conn: sqlite3.Connection) -> None:
         )
         conn.commit()
 
+def ensure_employee_revisions(conn: sqlite3.Connection) -> None:
+    """Forward-only integration metadata. Never seed a revision from old rows."""
+    fields = ("employee_code", "full_name", "department", "position", "employment_type", "status")
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(employees)")}
+    if not columns.issuperset((*fields, "id")):
+        return
+    conn.execute("""CREATE TABLE IF NOT EXISTS employee_sync_revisions (
+        employee_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>0)
+    )""")
+    changed = " OR ".join(f"OLD.{field} IS NOT NEW.{field}" for field in fields)
+    # Trigger writes and the employee mutation commit or roll back together.
+    for action, condition in (("INSERT", ""), ("UPDATE", "WHEN " + changed)):
+        conn.execute(f"""CREATE TRIGGER IF NOT EXISTS employee_revision_{action}
+            AFTER {action} ON employees {condition}
+            BEGIN
+                INSERT INTO employee_sync_revisions(employee_id,revision) VALUES(NEW.id,1)
+                ON CONFLICT(employee_id) DO UPDATE SET revision=revision+1;
+            END""")
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
@@ -714,6 +734,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         """
     )
     run_schema_migrations(conn)
+    ensure_employee_revisions(conn)
     seed_defaults(conn)
     conn.commit()
 

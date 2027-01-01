@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import urllib.error
@@ -24,6 +25,7 @@ SAFE_EMPLOYEE_FIELDS = {
     "active",
     "primary_department",
     "source_staff_id",
+    "source_revision",
 }
 ACCOUNTING_ENDPOINTS = {
     "employee.sync": "/integrations/payroll/employees",
@@ -78,9 +80,9 @@ def build_employee_payload(conn, employee_id: int | None = None) -> dict[str, An
     rows = fetchall(
         conn,
         f"""
-        SELECT id, employee_code, full_name, department, position, employment_type, status, updated_at
-        FROM employees {where}
-        ORDER BY full_name
+        SELECT id, employee_code, full_name, department, position, employment_type, status, revision
+        FROM employees LEFT JOIN employee_sync_revisions ON employee_id=employees.id {where}
+        ORDER BY employees.id
         """,
         params,
     )
@@ -94,15 +96,22 @@ def build_employee_payload(conn, employee_id: int | None = None) -> dict[str, An
             "active": is_active_employee_status(row.get("status")),
             "primary_department": row.get("department"),
             "source_staff_id": row.get("id"),
+            "source_revision": row["revision"],
         }
         for row in rows
     ]
-    sync_version = max((row.get("updated_at") or "" for row in rows), default=now_iso()).replace(" ", "T")
+    if not rows or any(row["revision"] is None for row in rows):
+        raise ValueError("Accounting sync held: missing employee source revision")
+    if employee_id is None:
+        vector = ",".join(f"{row['id']}:{row['revision']}" for row in rows)
+        sync_version = hashlib.sha256(vector.encode("ascii")).hexdigest()
+    else:
+        sync_version = rows[0]["revision"]
     payload = {
         "employees": employees,
         "privacy_note": "Only operational identity fields are exported. Salary, benefits, infractions, memos, payroll details, and personal HR notes stay in Staff/Payroll.",
     }
-    return _event("employee.sync", f"employee-sync:{employee_id or 'all'}:{sync_version}", "Employee" if employee_id else "Employees", employee_id, payload)
+    return _event("employee.sync", f"employee-sync:r1:{employee_id or 'all'}:{sync_version}", "Employee" if employee_id else "Employees", employee_id, payload)
 
 
 def build_payroll_run_payload(conn, run_id: int) -> dict[str, Any]:

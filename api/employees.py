@@ -10,7 +10,7 @@ from api.main import configured_db_path, table_columns
 from api.security import require_api_key, require_roles
 from core.audit import log_audit
 from core.db import fetchone, get_conn
-from core.integration_outbox import enqueue_employee_sync
+from core.integration_outbox import DESTINATION_ENV, enqueue_employee_sync, ensure_integration_schema
 
 router = APIRouter(prefix="/api/v1/staff", dependencies=[Depends(require_api_key)])
 
@@ -135,13 +135,16 @@ def _employee_values(
 
 def _queue_employee_sync(conn: Any, employee_id: int, actor: str | None) -> None:
     event_ids = enqueue_employee_sync(conn, employee_id)
+    details = {"integration_event_ids": event_ids}
+    if len(event_ids) < len(DESTINATION_ENV):
+        details["accounting_hold"] = "Missing employee source revision"
     log_audit(
         conn,
         actor=actor,
         action="Employee integration events queued",
         table_name="employees",
         record_id=employee_id,
-        details={"integration_event_ids": event_ids},
+        details=details,
     )
 
 
@@ -166,6 +169,7 @@ def add_employee(
                 status_code=403,
                 detail="General Managers cannot change payroll compensation or benefit settings.",
             )
+        ensure_integration_schema(conn)  # Commits DDL before the employee and outbox transaction.
         values = _employee_values(
             conn,
             payload,
@@ -226,6 +230,7 @@ def edit_employee(
                 status_code=403,
                 detail="General Managers cannot change payroll compensation or benefit settings.",
             )
+        ensure_integration_schema(conn)  # Commits DDL before the employee and outbox transaction.
         values = _employee_values(
             conn,
             payload,

@@ -218,7 +218,7 @@ class PayrollCoreTests(unittest.TestCase):
         forbidden = {"hourly_rate", "daily_rate", "declared_monthly_base", "benefits_sss", "supervisor", "notes", "full_name"}
         self.assertFalse(forbidden.intersection(employees[0].keys()))
         self.assertLessEqual(set(employees[0].keys()), {
-            "employee_code", "display_name", "department", "position", "role", "active", "primary_department", "source_staff_id"
+            "employee_code", "display_name", "department", "position", "role", "active", "primary_department", "source_staff_id", "source_revision"
         })
 
     def test_cash_advance_repayment_payload_is_enveloped(self):

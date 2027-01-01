@@ -10,7 +10,7 @@ from datetime import timedelta
 from typing import Any
 
 from core.active_employee_status import is_active_employee_status
-from core.db import fetchall, fetchone, now_iso
+from core.db import ensure_employee_revisions, fetchall, fetchone, now_iso
 from core.money import money_or_zero
 from core.observability import utc_now, utc_storage_iso
 
@@ -45,6 +45,7 @@ DEFAULT_ENDPOINTS = {
 
 
 def ensure_integration_schema(conn: sqlite3.Connection) -> None:
+    ensure_employee_revisions(conn)
     columns = {row[1] for row in conn.execute("PRAGMA table_info(integration_outbox)").fetchall()}
     if not columns:
         # Two requests may observe a missing table before either finishes
@@ -230,12 +231,15 @@ def enqueue_event(
 def enqueue_employee_sync(conn: sqlite3.Connection, employee_id: int) -> list[int]:
     row = fetchone(
         conn,
-        "SELECT id,employee_code,full_name,department,position,employment_type,status,updated_at FROM employees WHERE id=?",
+        """SELECT id,employee_code,full_name,department,position,employment_type,status,updated_at,revision
+           FROM employees LEFT JOIN employee_sync_revisions ON employee_id=employees.id WHERE id=?""",
         (employee_id,),
     )
     if not row:
         raise ValueError(f"Employee {employee_id} not found")
-    generated_at = now_iso()
+    if not str(row.get("updated_at") or "").strip():
+        raise ValueError("Employee export held: missing source timestamp")
+    version = str(row["updated_at"]).replace(" ", "T")
     employee = {
         "employee_code": row["employee_code"],
         "display_name": row["full_name"],
@@ -246,30 +250,31 @@ def enqueue_employee_sync(conn: sqlite3.Connection, employee_id: int) -> list[in
         "primary_department": row.get("department"),
         "source_staff_id": row["id"],
     }
-    version = str(row.get("updated_at") or generated_at).replace(" ", "T")
     envelope = {
         "external_source": "hidden_oasis_staff_payroll",
         "external_id": f"employee-sync:{employee_id}:{version}",
         "event_type": "employee.sync",
         "source_record_type": "Employee",
         "source_record_id": employee_id,
-        "generated_at": generated_at,
+        "generated_at": now_iso(),
         "schema_version": "2026-06-v1",
         "payload": {"employees": [employee]},
     }
-    return [
-        enqueue_event(
-            conn,
-            destination=destination,
-            event_type="employee.sync",
-            external_source=envelope["external_source"],
-            external_id=envelope["external_id"],
-            source_type="Employee",
-            source_id=employee_id,
-            payload=envelope,
-        )
-        for destination in DESTINATION_ENV
-    ]
+    ids = []
+    for destination in DESTINATION_ENV:
+        event = envelope
+        if destination == "accounting":
+            # A payroll-only edit on a legacy row cannot establish identity order.
+            if row["revision"] is None:
+                continue
+            event = dict(envelope, external_id=f"employee-sync:r1:{employee_id}:{row['revision']}",
+                         payload={"employees": [dict(employee, source_revision=row["revision"])]})
+        ids.append(enqueue_event(
+            conn, destination=destination, event_type="employee.sync",
+            external_source=event["external_source"], external_id=event["external_id"],
+            source_type="Employee", source_id=employee_id, payload=event, schema_ready=conn.in_transaction,
+        ))
+    return ids
 
 
 def destination_config(destination: str) -> tuple[str, str]:
