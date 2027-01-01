@@ -3,10 +3,10 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from api.cash_advance_service import ensure_schema, now_iso, recalculate_balance
+from api.cash_advance_service import calculate_balance, ensure_schema, now_iso, recalculate_balance
 from api.payroll_advance_allocations import allocation_total, read_allocations
 from core.db import fetchall, fetchone
-from core.money import money
+from core.money import money, money_decimal
 
 
 def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -24,7 +24,7 @@ def _insert_repayment(conn: sqlite3.Connection, values: dict[str, Any]) -> None:
     )
 
 
-def apply_payroll_cash_advance_repayments(conn: sqlite3.Connection, run_id: int, actor: str | None = None, reference: str | None = None) -> None:
+def apply_payroll_cash_advance_repayments(conn: sqlite3.Connection, run_id: int, actor: str | None = None, reference: str | None = None, *, transactional: bool = False) -> None:
     """Record cash-advance repayments from an authoritative paid payroll run.
 
     A paid adjustment revision is difference-only. Its payroll items mirror the
@@ -33,12 +33,19 @@ def apply_payroll_cash_advance_repayments(conn: sqlite3.Connection, run_id: int,
     cash-advance repayment. The original paid run remains the authoritative
     repayment event for that cutoff.
     """
-    ensure_schema(conn)
+    if transactional and not conn.in_transaction:
+        raise RuntimeError("Payroll payment requires an open SQLite transaction.")
+    ensure_schema(conn, commit=not transactional)
     run = fetchone(conn, "SELECT * FROM payroll_runs WHERE id=?", (run_id,))
     if not run:
         return
 
     if str(run.get("revision_treatment") or "").strip().lower() == "adjust_paid":
+        if transactional and fetchone(
+            conn, "SELECT id FROM cash_advance_repayments WHERE payroll_run_id=? AND COALESCE(active,1)=1 LIMIT 1",
+            (run_id,),
+        ):
+            raise ValueError("Paid adjustment already has active repayments; reconcile before finalizing.")
         return
 
     # Match the editor's eligibility window: funds issued by payday may be
@@ -236,6 +243,63 @@ def apply_payroll_cash_advance_repayments(conn: sqlite3.Connection, run_id: int,
                 int(advance["id"]),
             )
             remaining = money(remaining - amount)
+
+
+    if transactional:
+        _assert_exact_payroll_repayments(conn, run_id, eligibility_date)
+
+
+def _assert_exact_payroll_repayments(conn, run_id: int, eligibility_date: str) -> None:
+    """Verify every centavo before changing Approved to Paid.
+
+    Existing draft-era rows are not proof of a settled payment. A mismatch
+    must leave the whole Approved run untouched for explicit correction.
+    """
+    records = fetchall(conn, """
+        SELECT id, employee_id, cash_advance_deduction
+        FROM payroll_items WHERE payroll_run_id=?
+    """, (run_id,))
+    expected = {int(item["id"]): (int(item["employee_id"]),
+                money_decimal(item.get("cash_advance_deduction") or 0)) for item in records}
+    actual = {item_id: money_decimal(0) for item_id in expected}
+    rows = fetchall(conn, """
+        SELECT r.*, ca.employee_id AS advance_employee_id,
+               ca.repayment_method, ca.status AS advance_status,
+               date(COALESCE(ca.advance_date,ca.request_date)) AS advance_on,
+               ca.released_at, date(ca.released_at) AS released_on
+        FROM cash_advance_repayments r
+        LEFT JOIN cash_advances ca ON ca.id=r.cash_advance_id
+        WHERE r.payroll_run_id=? AND COALESCE(r.active,1)=1
+    """, (run_id,))
+    for row in rows:
+        item_id = row.get("payroll_item_id")
+        amount = money_decimal(row.get("amount") or 0)
+        item = expected.get(item_id)
+        if (
+            item is None or not amount.is_finite() or amount <= 0
+            or row.get("source") != "Payroll"
+            or str(row.get("payment_method") or "").strip().lower() != "payroll deduction"
+            or row.get("employee_id") != item[0] or row.get("advance_employee_id") != item[0]
+            or row.get("advance_status") in {"Cancelled", "Rejected", "Void", "Voided"}
+            or "payroll" not in str(row.get("repayment_method") or "Payroll deduction").lower()
+            or not row.get("advance_on") or row["advance_on"] > eligibility_date
+            or (str(row.get("released_at") or "").strip()
+                and (not row.get("released_on") or row["released_on"] > eligibility_date))
+        ):
+            raise ValueError("Existing payroll repayment evidence is inconsistent; review the approved run.")
+        # The current run is still Approved, so its own staged repayments
+        # are excluded from this authoritative balance.
+        balance = money_decimal(calculate_balance(conn, int(row["cash_advance_id"]))["balance"])
+        if amount > balance:
+            raise ValueError("Cash advance balance changed after approval; reopen the draft to correct the deduction.")
+        actual[item_id] += amount
+
+    for item_id, (employee_id, deduction) in expected.items():
+        if not deduction.is_finite() or deduction < 0 or actual[item_id] != deduction:
+            raise ValueError(
+                f"Cash advance deduction for employee #{employee_id} does not match current eligible "
+                "repayments. Reopen the draft to correct the deduction before marking paid."
+            )
 
 
 def reverse_payroll_cash_advance_repayments(conn: sqlite3.Connection, run_id: int, actor: str | None = None, reason: str | None = None) -> None:

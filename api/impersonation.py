@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import secrets
 import time
 from typing import Any
 
@@ -12,7 +13,9 @@ from api.security import (
     public_user,
     require_api_key,
     role_to_key,
+    session_reference,
     sign_payload,
+    verify_token,
 )
 from core.active_employee_status import is_active_employee_status
 from core.audit import log_audit
@@ -44,6 +47,7 @@ def start_impersonation(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> dict[str, Any]:
     owner = require_owner(authorization, x_api_key)
+    owner_payload = verify_token(str(authorization).removeprefix("Bearer ").strip())
     conn = get_conn(DB_PATH)
     try:
         target = fetchone(
@@ -77,6 +81,9 @@ def start_impersonation(
                 "sv": int(target.get("session_version") or 1),
                 "imp_by": int(owner["id"]),
                 "imp_sv": int(owner.get("session_version") or 1),
+                "jti": secrets.token_urlsafe(32),
+                "parent_session": session_reference(owner_payload),
+                "parent_exp": owner_payload["exp"],
                 "iat": issued_at,
                 "exp": expires_at,
             }

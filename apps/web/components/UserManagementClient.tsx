@@ -6,7 +6,7 @@ import { clientRequest } from "@/lib/client-request";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { AppUser } from "@/lib/api";
-import { defaultPathForRole } from "@/lib/session-client";
+import { defaultPathForRole, STAFF_SESSION_CHANGE_KEY } from "@/lib/session-client";
 import type { Employee } from "@/lib/types";
 import type { RoleKey } from "@/lib/types";
 
@@ -144,6 +144,7 @@ export function UserManagementClient({ users, employees }: { users: AppUser[]; e
       setBusy(null);
       return;
     }
+    try { localStorage.setItem(STAFF_SESSION_CHANGE_KEY, crypto.randomUUID()); } catch { /* storage may be disabled */ }
     window.location.assign(defaultPathForRole(data.user.role_key as RoleKey));
   }
 

@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
@@ -31,6 +32,7 @@ from api.security import (
     require_api_key,
     require_roles,
     role_to_key,
+    revoke_presented_session,
     session_users_from_payload,
     sign_payload,
     verify_token,
@@ -63,6 +65,11 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1)
     otp: str | None = Field(default=None, min_length=6, max_length=6)
     recovery_code: str | None = Field(default=None, min_length=8, max_length=64)
+
+class LogoutRequest(BaseModel):
+    expected_session: str = Field(..., pattern=r"^[a-f0-9]{64}$")
+    owner_token: str | None = Field(default=None, max_length=8192)
+
 
 class AttendanceDecisionRequest(BaseModel):
     decision: str = Field(..., description="Approved, Rejected, or Needs Correction")
@@ -189,9 +196,21 @@ def build_app() -> FastAPI:
             f"{API_PREFIX}/auth/change-password",
         }
         authorization = request.headers.get("Authorization", "")
-        if request.method != "OPTIONS" and path.startswith(API_PREFIX) and authorization.startswith("Bearer "):
+        if (request.method != "OPTIONS" and path.startswith(API_PREFIX)
+                and path.rstrip("/") not in {f"{API_PREFIX}/auth/login", f"{API_PREFIX}/auth/logout"}
+                and authorization.startswith("Bearer ")):
+            # Machine integrations may use their own opaque bearer. Preserve
+            # those existing API-key routes, but never pass a recognized signed
+            # Staff session through after expiry, revocation or verification failure.
             try:
-                payload = verify_token(authorization.removeprefix("Bearer ").strip())
+                payload = verify_token(authorization.removeprefix("Bearer ").strip(), allow_expired=True)
+            except HTTPException:
+                payload = None
+            try:
+                if payload is None:
+                    return await call_next(request)
+                if payload["exp"] < int(time.time()):
+                    raise HTTPException(status_code=401, detail="Invalid or expired session token.")
                 with db_conn(read_only=True) as conn:
                     user, impersonator = session_users_from_payload(conn, payload)
                 if impersonator:
@@ -204,8 +223,8 @@ def build_app() -> FastAPI:
                 if (not impersonator and role_to_key(user.get("role")) != ROLE_OWNER
                         and user.get("password_change_enforced") and path.rstrip("/") not in exempt):
                     return JSONResponse(status_code=428, content={"detail": "Change your temporary password before continuing."})
-            except HTTPException:
-                pass
+            except HTTPException as exc:
+                return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
         response = await call_next(request)
         if impersonation_context and request.method not in {"GET", "HEAD", "OPTIONS"}:
             log_impersonated_action(
@@ -344,6 +363,7 @@ def build_app() -> FastAPI:
                     "sub": user["id"],
                     "role": public["role_key"],
                     "sv": int(user.get("session_version") or 1),
+                    "jti": secrets.token_urlsafe(32),
                     "exp": int(time.time()) + SESSION_TTL_SECONDS,
                 }
             )
@@ -357,6 +377,25 @@ def build_app() -> FastAPI:
             )
             conn.commit()
         return {"access_token": token, "token_type": "bearer", "user": public, "expires_in": SESSION_TTL_SECONDS}
+
+    @app.post(f"{API_PREFIX}/auth/logout", dependencies=[Depends(require_api_key)])
+    def auth_logout(
+        payload: LogoutRequest,
+        authorization: str | None = Header(default=None, alias="Authorization"),
+    ) -> dict[str, Any]:
+        if not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="Missing bearer token.")
+        signed_session = verify_token(authorization.removeprefix("Bearer ").strip(), allow_expired=True)
+        owner_session = verify_token(payload.owner_token, allow_expired=True) if payload.owner_token else None
+        with db_conn(read_only=False) as conn:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                revoke_presented_session(conn, signed_session, payload.expected_session, owner_session)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return {"ok": True, "revoked": True}
 
     @app.get(f"{API_PREFIX}/auth/me", dependencies=[Depends(require_api_key)])
     def auth_me(user: dict[str, Any] = Depends(current_user_from_token)) -> dict[str, Any]:

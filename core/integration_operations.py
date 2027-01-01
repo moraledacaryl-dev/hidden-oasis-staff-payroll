@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from core.active_employee_status import is_active_employee_status
 from core.db import fetchall, fetchone, now_iso
 from core.integration_accounting import EXTERNAL_SOURCE, SCHEMA_VERSION, enqueue_payload
 from core.quality import build_payroll_preflight_checks, summarize_checks
@@ -194,7 +195,7 @@ def build_employee_status_payload(conn, employee_id: int) -> dict[str, Any]:
             "department": emp.get("department"),
             "position": emp.get("position"),
             "role": emp.get("employment_type"),
-            "active": emp.get("status") not in {"Inactive", "Separated", "Terminated"},
+            "active": is_active_employee_status(emp.get("status")),
             "primary_department": emp.get("department"),
             "source_staff_id": emp.get("id"),
         },

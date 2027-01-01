@@ -77,7 +77,7 @@ def _add_missing_columns(conn, table: str, additions: dict[str, str]) -> None:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
-def ensure_schema(conn) -> None:
+def ensure_schema(conn, *, commit: bool = True) -> None:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS cash_advances (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -214,7 +214,8 @@ def ensure_schema(conn) -> None:
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_ca_repayments_advance ON cash_advance_repayments(cash_advance_id,active)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_cash_advances_employee ON cash_advances(employee_id)")
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def normalize_method(value: str) -> str:

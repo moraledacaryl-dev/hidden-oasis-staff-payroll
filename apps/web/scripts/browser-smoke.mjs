@@ -321,6 +321,78 @@ async function inspectPage(session, role, route, viewport) {
       expression: `document.querySelector('[role="dialog"] button:last-of-type')?.click()`,
     });
   }
+  let absenceDrawer = null;
+  if (role === "owner" && route === "/schedule") {
+    // Open the same canonical shift drawer staff use, including phone date
+    // navigation. Do not submit an attendance mutation during browser smoke.
+    const prepare = await session.send("Runtime.evaluate", {
+      returnByValue: true,
+      expression: `(() => {
+        const canonical = document.querySelector('[draggable="true"]');
+        if (!canonical) return null;
+        const cell = canonical.closest("[data-schedule-cell]");
+        const day = cell?.getAttribute("data-schedule-cell")?.split(":").at(-1);
+        if (window.innerWidth <= 720 && day) {
+          const url = new URL(location.href);
+          url.searchParams.set("day", day);
+          history.replaceState(null, "", url.pathname + url.search);
+        }
+        return day;
+      })()`,
+    });
+    await delay(250);
+    const opened = await session.send("Runtime.evaluate", {
+      returnByValue: true,
+      expression: `(() => {
+        const card = window.innerWidth <= 720
+          ? [...document.querySelectorAll(".schedule-phone-shift")].find(el => el.getBoundingClientRect().width > 0)
+          : document.querySelector('[draggable="true"]');
+        if (!card) return false;
+        card.click();
+        return true;
+      })()`,
+    });
+    let absenceOpened = false;
+    for (let attempt = 0; attempt < 20 && !absenceOpened; attempt++) {
+      await delay(150);
+      const clicked = await session.send("Runtime.evaluate", {
+        returnByValue: true,
+        expression: `(() => {
+          const trigger = [...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent?.trim() === "Confirm absent");
+          if (!trigger || trigger.disabled) return false;
+          trigger.click(); return true;
+        })()`,
+      });
+      absenceOpened = Boolean(clicked.result?.value);
+    }
+    await delay(150);
+    const checked = await session.send("Runtime.evaluate", {
+      returnByValue: true,
+      expression: `(() => {
+        const dialog = document.querySelector('[role="dialog"]');
+        const form = dialog?.querySelector('form:has([name="absence_reason"])');
+        const bounds = dialog?.getBoundingClientRect();
+        return {
+          visible: Boolean(form && bounds && bounds.width > 0 && bounds.height > 0),
+          fitsWidth: Boolean(bounds && bounds.left >= 0 && bounds.right <= innerWidth + 1),
+          requiredEvidence: Boolean(form?.querySelector('[name="absence_reason"][required]') && form?.querySelector('[name="absence_evidence"][required]') && form?.querySelector('[name="absence_confirmation"][required]')),
+          emptyInvalid: Boolean(form && !form.checkValidity()),
+          hasExplicitAction: Boolean([...dialog?.querySelectorAll("button") || []].some(el => el.textContent?.trim() === "Confirm absence")),
+        };
+      })()`,
+    });
+    absenceDrawer = {
+      prepared: Boolean(prepare.result?.value),
+      opened: Boolean(opened.result?.value),
+      absenceOpened,
+      ...checked.result?.value,
+    };
+    const evidence = await session.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+    await writeFile(path.join(outputDir, `${role}-${viewport.name}-${slug}-absence.png`), Buffer.from(evidence.data, "base64"));
+    await session.send("Runtime.evaluate", {
+      expression: `[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent?.trim() === "Cancel")?.click()`,
+    });
+  }
   let benefitsDetails = null;
   if (route === "/payroll/benefits") {
     const details = await session.send("Runtime.evaluate", {
@@ -514,6 +586,7 @@ async function inspectPage(session, role, route, viewport) {
     matchedFailureText,
     accountingQueueCheck,
     scheduleDropPrompt,
+    absenceDrawer,
     staffQuickNavigation,
     cutoffWorkflow,
     impersonationWorkflow,
@@ -535,6 +608,7 @@ async function inspectPage(session, role, route, viewport) {
         scheduleDropPrompt.fitsViewport &&
         ["Move", "Copy", "Cancel"].every((label) => scheduleDropPrompt.buttons.includes(label))
       )) &&
+      (!absenceDrawer || Object.values(absenceDrawer).every(Boolean)) &&
       (!interactiveSurface || (
         interactiveSurface.opened &&
         interactiveSurface.visible &&
@@ -619,6 +693,7 @@ if (failures.length) {
     if ((failure.scheduleClippingProblems || []).length) console.error(`Clipped schedule text on ${failure.role} ${failure.viewport} ${failure.route}: ${JSON.stringify(failure.scheduleClippingProblems)}`);
     if (failure.matchedFailureText) console.error(`Visible failure text on ${failure.role} ${failure.viewport} ${failure.route}: ${failure.matchedFailureText}`);
     if (failure.staffQuickNavigation?.some(item => !item.clicked || !item.hashMatches || !item.visible || !item.noPageOverflow)) console.error(`Staff shortcut problem on ${failure.viewport}: ${JSON.stringify(failure.staffQuickNavigation)}`);
+    if (failure.absenceDrawer) console.error(`Confirm absence drawer problem on ${failure.role} ${failure.viewport} ${failure.route}: ${JSON.stringify(failure.absenceDrawer)}`);
     if (failure.scheduleDropPrompt) console.error(`Move/copy prompt problem on ${failure.role} ${failure.viewport} ${failure.route}: ${JSON.stringify(failure.scheduleDropPrompt)}`);
     if (failure.interactiveSurface) console.error(`Interactive surface problem on ${failure.role} ${failure.viewport} ${failure.route}: ${JSON.stringify(failure.interactiveSurface)}`);
     if (failure.cutoffWorkflow) console.error(`Payroll cutoff problem on ${failure.role} ${failure.viewport} ${failure.route}: ${JSON.stringify(failure.cutoffWorkflow)}`);
