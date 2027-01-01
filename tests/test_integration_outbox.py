@@ -79,6 +79,7 @@ class IntegrationOutboxTests(unittest.TestCase):
                 ).fetchall()
                 self.assertEqual({r["destination"] for r in rows}, {"accounting", "operations", "pos", "inventory"})
                 accounting = build_employee_payload(self.conn, employee_id)["payload"]["employees"][0]
+                self.assertEqual(accounting.pop("source_revision"), 1)
                 operations = build_employee_status_payload(self.conn, employee_id)
                 self.assertEqual(accounting["source_staff_id"], employee_id)
                 self.assertIs(accounting["active"], active)
@@ -86,7 +87,8 @@ class IntegrationOutboxTests(unittest.TestCase):
                 self.assertEqual(operations["payload"]["employee"], accounting)
                 for row in rows:
                     event = json.loads(row["payload_json"])
-                    self.assertEqual(event["payload"]["employees"], [accounting])
+                    expected_row = dict(accounting, source_revision=1) if row["destination"] == "accounting" else accounting
+                    self.assertEqual(event["payload"]["employees"], [expected_row])
                     if row["destination"] == "operations":
                         sent = canonical_operations_payload("employee.sync", event)
                         self.assertEqual(sent["event_type"], "employee.status.changed")
@@ -95,6 +97,40 @@ class IntegrationOutboxTests(unittest.TestCase):
         bulk = build_employee_payload(self.conn)["payload"]["employees"]
         self.assertEqual({row["source_staff_id"]: row["active"] for row in bulk}, expected)
         self.assertTrue(all(row["role"] == "Regular" and row["department"] == "Kitchen" for row in bulk))
+
+    def test_same_second_revision_and_outbox_are_transactional(self):
+        self.conn.execute("INSERT INTO employees VALUES(1,'F1','Fixture',NULL,NULL,NULL,'Active','2030-01-01 10:00:00')")
+        self.conn.execute("INSERT INTO employees VALUES(2,'F2','Other',NULL,NULL,NULL,'Active','2031-01-01 10:00:00')")
+        first = build_employee_payload(self.conn)
+        for status in ("Active", "Resigned", "Active"):
+            self.conn.execute("UPDATE employees SET status=? WHERE id=1", (status,))
+            enqueue_employee_sync(self.conn, 1)
+        self.conn.commit()
+        last = build_employee_payload(self.conn)
+        self.assertNotEqual(first["external_id"], last["external_id"])
+        self.assertEqual([r["source_revision"] for r in last["payload"]["employees"]], [3, 1])
+        self.conn.execute("UPDATE employees SET status='Resigned' WHERE id=1")
+        enqueue_employee_sync(self.conn, 1)
+        self.conn.rollback()
+        enqueue_employee_sync(self.conn, 1)
+        rows = self.conn.execute("SELECT payload_json FROM integration_outbox WHERE destination='accounting' ORDER BY id")
+        events = [json.loads(row[0]) for row in rows]
+        self.assertEqual([e["external_id"] for e in events], [f"employee-sync:r1:1:{i}" for i in (1, 2, 3)])
+        self.assertEqual([e["payload"]["employees"][0]["active"] for e in events], [True, False, True])
+        self.assertEqual(events[-1]["external_id"], build_employee_payload(self.conn, 1)["external_id"])
+
+    def test_no_clock_fallback_or_legacy_backfill(self):
+        self.conn.execute("INSERT INTO employees VALUES(1,'F1','Fixture',NULL,NULL,NULL,'Active',NULL)")
+        with self.assertRaisesRegex(ValueError, "timestamp"):
+            enqueue_employee_sync(self.conn, 1)
+        self.conn.execute("DELETE FROM employee_sync_revisions")
+        ensure_integration_schema(self.conn)
+        self.conn.execute("UPDATE employees SET updated_at='2030-01-01 10:00:00' WHERE id=1")
+        with self.assertRaisesRegex(ValueError, "source revision"):
+            build_employee_payload(self.conn)
+        self.assertEqual(len(enqueue_employee_sync(self.conn, 1)), 3)
+        self.conn.execute("UPDATE employees SET status='Resigned' WHERE id=1")
+        self.assertEqual(build_employee_payload(self.conn)["payload"]["employees"][0]["source_revision"], 1)
 
     def test_employee_sync_queues_all_destinations_without_sensitive_fields(self) -> None:
         employee_id = self.conn.execute(
@@ -113,7 +149,7 @@ class IntegrationOutboxTests(unittest.TestCase):
             employee = payload["payload"]["employees"][0]
             self.assertEqual(employee["employee_code"], "EMP-001")
             self.assertEqual(
-                set(employee),
+                set(employee) - ({"source_revision"} if row["destination"] == "accounting" else set()),
                 {
                     "employee_code",
                     "display_name",
