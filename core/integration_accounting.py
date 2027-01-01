@@ -9,6 +9,7 @@ from datetime import datetime
 from io import BytesIO
 from typing import Any
 
+from core.active_employee_status import is_active_employee_status
 from core.db import fetchall, fetchone, now_iso, get_setting
 from core.money import money
 
@@ -90,7 +91,7 @@ def build_employee_payload(conn, employee_id: int | None = None) -> dict[str, An
             "department": row.get("department"),
             "position": row.get("position"),
             "role": row.get("employment_type"),
-            "active": row.get("status") not in {"Inactive", "Separated", "Terminated"},
+            "active": is_active_employee_status(row.get("status")),
             "primary_department": row.get("department"),
             "source_staff_id": row.get("id"),
         }

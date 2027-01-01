@@ -9,6 +9,7 @@ import urllib.request
 from datetime import timedelta
 from typing import Any
 
+from core.active_employee_status import is_active_employee_status
 from core.db import fetchall, fetchone, now_iso
 from core.money import money_or_zero
 from core.observability import utc_now, utc_storage_iso
@@ -241,7 +242,7 @@ def enqueue_employee_sync(conn: sqlite3.Connection, employee_id: int) -> list[in
         "department": row.get("department"),
         "position": row.get("position"),
         "role": row.get("employment_type"),
-        "active": row.get("status") not in {"Inactive", "Separated", "Terminated"},
+        "active": is_active_employee_status(row.get("status")),
         "primary_department": row.get("department"),
         "source_staff_id": row["id"],
     }
