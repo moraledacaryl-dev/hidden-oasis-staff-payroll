@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import sqlite3
 from pathlib import Path
 import tempfile
 import threading
@@ -176,6 +177,32 @@ class PayrollPaidAtomicBoundaryTests(unittest.TestCase):
         self.assertEqual(self.count('cash_advance_repayments','WHERE active=1'),1)
         self.assertEqual(self.count('audit_logs',"WHERE action='Payroll status changed from Approved to Paid'"),1)
         self.assertEqual(self.count('integration_outbox',"WHERE event_type='payroll.run.paid'"),1)
+
+    def test_competing_sqlite_write_returns_safe_conflict_not_500(self):
+        with patch.dict(os.environ, {'STAFF_PAYROLL_DB_TIMEOUT_SECONDS':'1'}):
+            other=get_conn(self.path)
+            try:
+                other.execute('BEGIN IMMEDIATE')
+                response=self.pay()
+                self.assertEqual(response.status_code,409,response.text)
+                self.assertIn('Refresh the original run',response.json()['detail'])
+            finally:
+                other.rollback();other.close()
+        self.assert_held()
+        self.assertEqual(self.pay().status_code,200)
+        self.assertEqual(self.count('integration_outbox',"WHERE event_type='payroll.run.paid'"),1)
+
+    def test_connection_initialization_busy_is_controlled(self):
+        with patch('api.payroll_mark_paid.get_conn',side_effect=sqlite3.OperationalError('database is locked')):
+            response=self.pay()
+            self.assertEqual(response.status_code,409,response.text)
+        self.assert_held()
+
+    def test_unexpected_sqlite_error_is_not_disguised_as_a_retry(self):
+        with patch('api.payroll_mark_paid.get_conn',side_effect=sqlite3.OperationalError('no such table: payroll_runs')):
+            response=self.pay()
+            self.assertEqual(response.status_code,500,response.text)
+        self.assert_held()
 
     def test_existing_paid_outbox_identity_is_not_overwritten(self):
         with get_conn(self.path) as conn:
