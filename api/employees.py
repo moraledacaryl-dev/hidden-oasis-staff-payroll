@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.main import configured_db_path, table_columns
-from api.security import require_api_key, require_roles
+from api.security import db_conn, require_api_key, require_roles
 from core.audit import log_audit
+from core.active_employee_status import INACTIVE_EMPLOYEE_STATUSES
+from core.integration_accounting import build_employee_payload
 from core.db import fetchone, get_conn
 from core.integration_outbox import DESTINATION_ENV, enqueue_employee_sync, ensure_integration_schema
 
@@ -259,3 +264,34 @@ def edit_employee(
         raise
     finally:
         conn.close()
+
+class BaselineRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    source_staff_id: int = Field(gt=0, le=2**63 - 1)
+    reference_id: int = Field(gt=0, le=2**63 - 1)
+    receipt_id: int = Field(gt=0, le=2**63 - 1)
+
+
+@router.post("/employee-baseline/preflight")
+def baseline_preflight(request: BaselineRequest, response: Response, user=Depends(require_roles("owner"))):
+    """Compare only. No employee fields, credentials or approval capability leave Staff."""
+    if os.getenv("STAFF_BASELINE_PREFLIGHT") != "1":
+        raise HTTPException(404, "Unavailable")
+    if user.get("is_impersonating") or user["role"].strip().lower() != "owner":
+        raise HTTPException(403, "Direct owner session required")
+    response.headers["Cache-Control"] = "no-store"
+    with db_conn(read_only=True) as conn:
+        conn.execute("BEGIN")
+        row = fetchone(conn, "SELECT status FROM employees WHERE id=?", (request.source_staff_id,))
+        if not row or str(row["status"]).strip().lower() not in INACTIVE_EMPLOYEE_STATUSES | {"active"}:
+            raise HTTPException(409, "Review canonical employee status")
+        if not table_columns(conn, "employee_sync_revisions"):
+            raise HTTPException(409, "Revision storage unavailable")
+        try:
+            snapshot = build_employee_payload(conn, request.source_staff_id)["payload"]["employees"][0]
+        except ValueError:
+            raise HTTPException(409, "No source revision. Owner review required.") from None
+    context = request.model_dump()
+    evidence = json.dumps(["staff-baseline-v1", context, snapshot], sort_keys=True, separators=(",", ":"))
+    return {**context, "source_revision": snapshot["source_revision"], "active": snapshot["active"],
+            "digest": hashlib.sha256(evidence.encode()).hexdigest()}
