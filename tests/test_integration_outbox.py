@@ -6,7 +6,9 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
+from core.integration_accounting import build_employee_payload
 from core.integration_compat import ensure_legacy_integration_writer_compatibility
+from core.integration_operations import build_employee_status_payload
 from core.integration_outbox import (
     claim_events,
     enqueue_employee_sync,
@@ -14,6 +16,7 @@ from core.integration_outbox import (
     ensure_integration_schema,
     process_claimed_event,
 )
+from core.operations_v2_adapter import canonical_operations_payload
 
 
 class IntegrationOutboxTests(unittest.TestCase):
@@ -54,6 +57,44 @@ class IntegrationOutboxTests(unittest.TestCase):
         )
         self.conn.commit()
         return event_id
+
+    def test_employee_status_agrees_across_all_identity_exports(self) -> None:
+        cases = [
+            ("Resigned", False), ("  rEsIgNeD ", False), ("inactive", False),
+            (" TERMINATED ", False), (" separated ", False), ("Active", True),
+            ("On Leave", True), ("Unknown", True), (None, True),
+        ]
+        expected = {}
+        for number, (status, active) in enumerate(cases, 1):
+            with self.subTest(status=status):
+                employee_id = self.conn.execute(
+                    """INSERT INTO employees(employee_code,full_name,department,employment_type,status,updated_at)
+                       VALUES(?, 'Fixture', 'Kitchen', 'Regular', ?, '2030-01-01 08:00:00')""",
+                    (f"FIX-{number}", status),
+                ).lastrowid
+                expected[employee_id] = active
+                enqueue_employee_sync(self.conn, employee_id)
+                rows = self.conn.execute(
+                    "SELECT destination,payload_json FROM integration_outbox WHERE source_id=?", (employee_id,)
+                ).fetchall()
+                self.assertEqual({r["destination"] for r in rows}, {"accounting", "operations", "pos", "inventory"})
+                accounting = build_employee_payload(self.conn, employee_id)["payload"]["employees"][0]
+                operations = build_employee_status_payload(self.conn, employee_id)
+                self.assertEqual(accounting["source_staff_id"], employee_id)
+                self.assertIs(accounting["active"], active)
+                self.assertEqual(operations["employee"], accounting)
+                self.assertEqual(operations["payload"]["employee"], accounting)
+                for row in rows:
+                    event = json.loads(row["payload_json"])
+                    self.assertEqual(event["payload"]["employees"], [accounting])
+                    if row["destination"] == "operations":
+                        sent = canonical_operations_payload("employee.sync", event)
+                        self.assertEqual(sent["event_type"], "employee.status.changed")
+                        self.assertIs(sent["payload"]["employees"][0]["active"], active)
+                        self.assertTrue(sent["summary"].endswith(" is active." if active else " is inactive."))
+        bulk = build_employee_payload(self.conn)["payload"]["employees"]
+        self.assertEqual({row["source_staff_id"]: row["active"] for row in bulk}, expected)
+        self.assertTrue(all(row["role"] == "Regular" and row["department"] == "Kitchen" for row in bulk))
 
     def test_employee_sync_queues_all_destinations_without_sensitive_fields(self) -> None:
         employee_id = self.conn.execute(

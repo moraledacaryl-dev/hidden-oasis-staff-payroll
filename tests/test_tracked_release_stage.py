@@ -147,13 +147,14 @@ class StageTests(unittest.TestCase):
         self.assertFalse((self.runtime / 'current').exists())
 
     def test_incomplete_upload_package_stops_before_staging(self):
-        start = SCRIPT.index('"$SOURCE_PYTHON" scripts/backup_database.py')
+        start = SCRIPT.index('echo "Creating pre-deploy database backup..."')
         end = SCRIPT.index('echo "Running source validation..."', start)
         self.env['SOURCE_PYTHON'] = sys.executable
         self.write('scripts/backup_database.py', 'print("fictional database backup")')
         report = dict(encrypted=True, bytes=42, missing_attachment_paths=['fixture'])
         self.write('scripts/backup_package.py', f'print({json.dumps(report)!r})')
-        self.run_ok('bash', '-euo', 'pipefail', '-c', SCRIPT[start:end],
+        self.env['STAFF_PAYROLL_BACKUP_KEY'] = 'fictional-only'
+        self.run_ok('bash', '-euo', 'pipefail', '-c', 'load_production_environment() { :; }\n' + SCRIPT[start:end],
                     error='Encrypted database and upload package incomplete')
 
     def test_nonempty_data_and_symlink_parent_rejected(self):

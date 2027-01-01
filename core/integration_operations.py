@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from core.active_employee_status import is_active_employee_status
 from core.db import fetchall, fetchone, now_iso
 from core.integration_accounting import EXTERNAL_SOURCE, SCHEMA_VERSION, enqueue_payload
 from core.quality import build_payroll_preflight_checks, summarize_checks
@@ -38,46 +39,24 @@ def build_operations_snapshot_payload(conn) -> dict[str, Any]:
     not expose salary/rates, government IDs, payroll line amounts per employee, or
     private HR notes.
     """
-    pending_attendance = fetchall(
+    # Count the complete queues in one read, without loading private detail.
+    exceptions = fetchone(
         conn,
         """
-        SELECT tl.id, tl.work_date, tl.attendance_status, tl.ot_status,
-               e.employee_code, e.full_name, e.department, e.position
+        SELECT COUNT(CASE WHEN COALESCE(tl.attendance_status,'Pending') IN
+                                   ('Pending','Disputed','Needs Manager','Needs Review')
+                            OR COALESCE(tl.ot_status,'') IN ('Pending','Review')
+                          THEN 1 END) AS attendance_exceptions,
+               COUNT(CASE WHEN COALESCE(tl.ot_status,'Pending') IN ('Pending','Review')
+                           AND COALESCE(tl.detected_ot_hours,0) > 0
+                          THEN 1 END) AS ot_pending,
+               (SELECT COUNT(*)
+                FROM leave_requests lr
+                JOIN employees le ON le.id=lr.employee_id
+                JOIN leave_types lt ON lt.id=lr.leave_type_id
+                WHERE lr.status IN ('Pending','Review')) AS leave_pending
         FROM time_logs tl
         JOIN employees e ON e.id=tl.employee_id
-        WHERE COALESCE(tl.attendance_status,'Pending') IN ('Pending','Disputed','Needs Manager','Needs Review')
-           OR COALESCE(tl.ot_status,'') IN ('Pending','Review')
-        ORDER BY tl.work_date DESC, e.full_name
-        LIMIT 50
-        """,
-    )
-    ot_pending = fetchall(
-        conn,
-        """
-        SELECT tl.id, tl.work_date, tl.detected_ot_hours, tl.approved_ot_hours,
-               tl.ot_status, tl.ot_reason_category, tl.ot_reason_note,
-               tl.reference_occupancy, tl.reference_guest_count, tl.reference_order_count,
-               tl.reference_sales, tl.reference_event_flag,
-               e.employee_code, e.full_name, e.department
-        FROM time_logs tl
-        JOIN employees e ON e.id=tl.employee_id
-        WHERE COALESCE(tl.ot_status,'Pending') IN ('Pending','Review')
-          AND COALESCE(tl.detected_ot_hours,0) > 0
-        ORDER BY tl.work_date DESC, e.full_name
-        LIMIT 50
-        """,
-    )
-    leave_pending = fetchall(
-        conn,
-        """
-        SELECT lr.id, lr.start_date, lr.end_date, lr.status, lt.name AS leave_type,
-               e.employee_code, e.full_name, e.department
-        FROM leave_requests lr
-        JOIN employees e ON e.id=lr.employee_id
-        JOIN leave_types lt ON lt.id=lr.leave_type_id
-        WHERE lr.status IN ('Pending','Review')
-        ORDER BY lr.start_date DESC
-        LIMIT 50
         """,
     )
     cash_advance_pending = fetchall(
@@ -129,9 +108,9 @@ def build_operations_snapshot_payload(conn) -> dict[str, Any]:
         payroll_warnings += 1 if summary and summary not in {"{}", "[]", "OK", "Passed"} else 0
     counts = {
         "staff_on_duty_today": fetchone(conn, "SELECT COUNT(DISTINCT employee_id) AS c FROM time_logs WHERE work_date=date('now') AND COALESCE(is_absent,0)=0")["c"],
-        "attendance_exceptions": len(pending_attendance),
-        "ot_pending": len(ot_pending),
-        "leave_pending": len(leave_pending),
+        "attendance_exceptions": exceptions["attendance_exceptions"],
+        "ot_pending": exceptions["ot_pending"],
+        "leave_pending": exceptions["leave_pending"],
         "cash_advance_pending": len(cash_advance_pending),
         "payroll_qa_warnings": payroll_warnings,
         "payroll_ready_for_owner_review": len(payroll_ready),
@@ -194,7 +173,7 @@ def build_employee_status_payload(conn, employee_id: int) -> dict[str, Any]:
             "department": emp.get("department"),
             "position": emp.get("position"),
             "role": emp.get("employment_type"),
-            "active": emp.get("status") not in {"Inactive", "Separated", "Terminated"},
+            "active": is_active_employee_status(emp.get("status")),
             "primary_department": emp.get("department"),
             "source_staff_id": emp.get("id"),
         },

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException
@@ -28,13 +29,18 @@ def mark_payroll_run_paid(
     authorization: str | None = Header(default=None, alias="Authorization"),
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> dict[str, Any]:
-    user = must_be_payroll_user(authorization, x_api_key)
-    if user.get("role_key") != "owner":
-        raise HTTPException(status_code=403, detail="Only owner can mark payroll as paid.")
-    if (payload.confirmation or "").strip() != "MARK PAID":
-        raise HTTPException(status_code=422, detail="Type MARK PAID to confirm.")
-    conn = get_conn(DB_PATH)
+    conn = None
     try:
+        user = must_be_payroll_user(authorization, x_api_key)
+        if user.get("role_key") != "owner":
+            raise HTTPException(status_code=403, detail="Only owner can mark payroll as paid.")
+        if (payload.confirmation or "").strip() != "MARK PAID":
+            raise HTTPException(status_code=422, detail="Type MARK PAID to confirm.")
+        conn = get_conn(DB_PATH)
+        # Serialize the approved-state read, exact repayment plan, ledger
+        # writes and Accounting event against competing payment/receipt writes.
+        # Runtime startup has initialized both schemas.
+        conn.execute("BEGIN IMMEDIATE")
         run = fetchone(conn, "SELECT * FROM payroll_runs WHERE id=?", (run_id,))
         if not run:
             raise HTTPException(status_code=404, detail="Payroll run not found.")
@@ -91,7 +97,7 @@ def mark_payroll_run_paid(
             )
 
         try:
-            apply_payroll_cash_advance_repayments(conn, run_id, actor=actor, reference=reference)
+            apply_payroll_cash_advance_repayments(conn, run_id, actor=actor, reference=reference, transactional=True)
         except ValueError as exc:
             conn.rollback()
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -109,22 +115,38 @@ def mark_payroll_run_paid(
         create_accounting_queue_for_payroll(conn, run_id)
         try:
             from core.integration_accounting import enqueue_payroll_run
-            enqueue_payroll_run(conn, run_id)
+            enqueue_payroll_run(conn, run_id, transactional=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:
-            conn.execute(
-                "INSERT INTO audit_logs(actor, action, table_name, record_id, details, created_at) VALUES(?,?,?,?,?,?)",
-                (actor, "Payroll integration event creation failed", "payroll_runs", run_id, str(exc), paid_at),
-            )
+            raise HTTPException(
+                status_code=503,
+                detail="Accounting review event could not be recorded. Payroll remains Approved; retry after recovery.",
+            ) from exc
         conn.execute(
             "INSERT INTO audit_logs(actor, action, table_name, record_id, details, created_at) VALUES(?,?,?,?,?,?)",
             (actor, "Payroll status changed from Approved to Paid", "payroll_runs", run_id, reference or "", paid_at),
         )
-        conn.commit()
+        # Build the response under the same transaction. A lock on a separate
+        # post-commit read must not turn a completed payment into a 500.
         updated = fetchone(conn, "SELECT * FROM payroll_runs WHERE id=?", (run_id,)) or {}
         updated["totals"] = totals(conn, run_id)
+        conn.commit()
         return {"ok": True, "run": updated, "mode": "marked_paid_with_cash_advance_repayments"}
-    except HTTPException:
-        conn.rollback()
+    except sqlite3.OperationalError as exc:
+        if conn is not None:
+            conn.rollback()
+        code = getattr(exc, "sqlite_errorcode", None)
+        busy = (isinstance(code, int) and code & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
+        if busy or (code is None and str(exc).lower() in {"database is locked", "database table is locked"}):
+            # A competing transaction is not authority to retry a real payment.
+            # Refresh the original run before the owner decides what to do next.
+            raise HTTPException(status_code=409, detail="Payroll is busy. Refresh the original run before any retry; do not repeat a disbursement.") from exc
+        raise
+    except Exception:
+        if conn is not None:
+            conn.rollback()
         raise
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()

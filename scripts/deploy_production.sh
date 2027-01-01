@@ -68,7 +68,7 @@ verify_listener_owner() {
 }
 
 # Only the protected caller supplies independent reviewed pins, never APP_ENV.
-readonly CURRENT_COMMIT RELEASE_DIR RUNTIME_BASE
+readonly CURRENT_COMMIT RELEASE_DIR RUNTIME_BASE APP_ROOT APP_ENV SOURCE_VENV SOURCE_PYTHON SOURCE_PIP
 readonly STAFF_APPROVED_COMMIT="${STAFF_APPROVED_COMMIT:?approved Staff commit required}"
 readonly STAFF_APPROVED_TREE="${STAFF_APPROVED_TREE:?approved Staff tree required}"
 [[ "$CURRENT_COMMIT" == "$STAFF_APPROVED_COMMIT" &&
@@ -94,22 +94,25 @@ getent group "$SERVICE_GROUP" >/dev/null 2>&1 \
 [[ -f "$APP_ROOT/deployment/$WEB_SERVICE" ]] \
   || fail "canonical web unit missing from deployment/$WEB_SERVICE"
 
-set -a
-source "$APP_ENV"
-set +a
+load_production_environment() {
+  set -a
+  source "$APP_ENV"
+  set +a
+  export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  [[ "${STAFF_PAYROLL_ENV:-}" == production ]] || fail "production environment required"
+  [[ "${STAFF_PAYROLL_DB_PATH:-}" == /var/lib/hiddenoasis/staff-payroll/* ]] \
+    || fail "STAFF_PAYROLL_DB_PATH must use the canonical external state path"
+  [[ "${STAFF_UPLOAD_DIR:-}" == /var/lib/hiddenoasis/staff-payroll/* ]] \
+    || fail "STAFF_UPLOAD_DIR must use the canonical external state path"
+  [[ "${STAFF_PAYROLL_BACKUP_DIR:-}" == /var/backups/hidden-oasis-staff-payroll/runtime* ]] \
+    || fail "STAFF_PAYROLL_BACKUP_DIR must use the canonical backup path"
+}
 
-[[ "${STAFF_PAYROLL_DB_PATH:-}" == /var/lib/hiddenoasis/staff-payroll/* ]] \
-  || fail "STAFF_PAYROLL_DB_PATH must use /var/lib/hiddenoasis/staff-payroll before non-root deployment"
-[[ "${STAFF_UPLOAD_DIR:-}" == /var/lib/hiddenoasis/staff-payroll/* ]] \
-  || fail "STAFF_UPLOAD_DIR must use /var/lib/hiddenoasis/staff-payroll before non-root deployment"
-[[ "${STAFF_PAYROLL_BACKUP_DIR:-}" == /var/backups/hidden-oasis-staff-payroll/runtime* ]] \
-  || fail "STAFF_PAYROLL_BACKUP_DIR must use /var/backups/hidden-oasis-staff-payroll/runtime before non-root deployment"
-
-# Do not consume the last available bytes installing dependencies or writing
-# fresh backups before the comprehensive production preflight checks capacity.
-# Fail closed without deleting production database, uploaded files or backups.
+# Use real environment only inside the narrow backup, preflight and activation
+# subshells. Never inherit production secrets/financial paths into unit tests,
+# dependency installs, npm lifecycle scripts or builds.
 echo "Checking free disk space before deployment writes..."
-APP_ROOT="$APP_ROOT" RUNTIME_BASE="$RUNTIME_BASE" python3 "$APP_ROOT/scripts/check_predeploy_disk_space.py"
+(load_production_environment; APP_ROOT="$APP_ROOT" RUNTIME_BASE="$RUNTIME_BASE" python3 "$APP_ROOT/scripts/check_predeploy_disk_space.py")
 
 if [[ ! -x "$SOURCE_PYTHON" ]]; then
   echo "Creating source validation virtual environment..."
@@ -122,24 +125,35 @@ echo "Installing source API dependencies (including test-only validation depende
 "$SOURCE_PIP" check
 
 echo "Creating pre-deploy database backup..."
-[[ -n "${STAFF_PAYROLL_BACKUP_KEY//[[:space:]]/}" ]] || fail "encrypted backups required"
-"$SOURCE_PYTHON" scripts/backup_database.py
-"$SOURCE_PYTHON" scripts/backup_package.py | python3 -I -c '
+(
+  load_production_environment
+  [[ -n "${STAFF_PAYROLL_BACKUP_KEY//[[:space:]]/}" ]] || fail "encrypted backups required"
+  "$SOURCE_PYTHON" scripts/backup_database.py --deploy-verified
+  "$SOURCE_PYTHON" scripts/backup_package.py --deploy-verified | python3 -I -c '
 import json, sys
 result = json.load(sys.stdin)
-if not result["encrypted"] or not result["bytes"] or result["missing_attachment_paths"]:
+if not result["encrypted"] or not result["bytes"] or result["missing_attachment_paths"] or not result.get("verified"):
     sys.exit("Encrypted database and upload package incomplete")
 '
+)
 
 echo "Running source validation..."
 "$SOURCE_PYTHON" -m compileall -q api core scripts tests
-env \
-  -u STAFF_PAYROLL_API_KEY \
-  -u STAFF_PAYROLL_SESSION_SECRET \
-  -u STAFF_PAYROLL_MFA_KEY \
-  STAFF_PAYROLL_ENV=test \
+VALIDATION_ROOT="$(mktemp -d "$APP_ROOT/.validation.XXXXXXXX")"
+chmod 0700 "$VALIDATION_ROOT"
+mkdir -m 0700 "$VALIDATION_ROOT/tmp" "$VALIDATION_ROOT/uploads" "$VALIDATION_ROOT/backups"
+# Pass only fictional paths and an allowlisted environment. The approval pins
+# and real backup key, DB, URLs, tokens, and uploads are absent from the tests.
+env -i PATH="$PATH" HOME="$VALIDATION_ROOT" TMPDIR="$VALIDATION_ROOT/tmp" \
+  APP_ROOT="$APP_ROOT" STAFF_PAYROLL_ENV=test \
+  STAFF_PAYROLL_DB_PATH="$VALIDATION_ROOT/fixture.sqlite" \
+  STAFF_UPLOAD_DIR="$VALIDATION_ROOT/uploads" STAFF_PAYROLL_BACKUP_DIR="$VALIDATION_ROOT/backups" \
+  PYTHONDONTWRITEBYTECODE=1 \
   "$SOURCE_PYTHON" -W error::UserWarning -m unittest discover -v
-"$SOURCE_PYTHON" scripts/production_preflight.py --rehearse-pending-v8
+# Only remove the generated fictional validation directory, never release or backup paths.
+[[ "$VALIDATION_ROOT" == "$APP_ROOT"/.validation.* && ! -L "$VALIDATION_ROOT" ]] || fail "unsafe validation directory"
+rm -rf -- "$VALIDATION_ROOT"
+(load_production_environment; "$SOURCE_PYTHON" scripts/production_preflight.py --rehearse-pending-v8)
 if "$SOURCE_PYTHON" -m pip_audit --version >/dev/null 2>&1; then
   "$SOURCE_PYTHON" -m pip_audit
 fi
@@ -224,7 +238,7 @@ sudo -n -u "$SERVICE_USER" test -x "$RELEASE_DIR/.venv-api/bin/python" || fail "
 # runtime quiescence, web restart fencing, current-symlink mutation, systemd
 # unit installation, listener ownership checks, rollback, and deployed-sha.
 echo "Activating staged release through canonical safe activator..."
-bash "$APP_ROOT/scripts/activate_staged_release.sh"
+(load_production_environment; bash "$APP_ROOT/scripts/activate_staged_release.sh")
 
 echo "Running post-activation acceptance checks..."
 [[ "$(readlink -f "$CURRENT_LINK")" == "$RELEASE_DIR" ]] \

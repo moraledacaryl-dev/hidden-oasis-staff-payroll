@@ -1,8 +1,15 @@
 import { Suspense } from "react";
+import { cookies } from "next/headers";
+import { referenceOf } from "@/lib/session-reference";
+import { ACCESS_TOKEN_COOKIE, OWNER_ACCESS_TOKEN_COOKIE, PENDING_LOGOUT_TOKEN_COOKIE, PENDING_LOGOUT_OWNER_COOKIE } from "@/lib/session-client";
 import { LoginForm } from "./LoginForm";
 import { CalendarDays, Users, Check } from "lucide-react";
 
-export default function LoginPage() {
+export default async function LoginPage() {
+  const store = await cookies();
+  const pendingLogout = Boolean(store.get(PENDING_LOGOUT_TOKEN_COOKIE)?.value || store.get(PENDING_LOGOUT_OWNER_COOKIE)?.value);
+  const priorToken = store.get(ACCESS_TOKEN_COOKIE)?.value || store.get(OWNER_ACCESS_TOKEN_COOKIE)?.value;
+  const priorReference = priorToken ? referenceOf(priorToken) : null;
   return (
     <main className="login-page">
       <section className="staff-login-identity" aria-label="Hidden Oasis Staff and Payroll">
@@ -17,7 +24,7 @@ export default function LoginPage() {
       </section>
       <div className="staff-login-form-wrap">
       <Suspense fallback={<div className="card">Loading login...</div>}>
-        <LoginForm />
+        <LoginForm logoutPending={pendingLogout} priorReference={priorReference} />
       </Suspense>
       </div>
     </main>

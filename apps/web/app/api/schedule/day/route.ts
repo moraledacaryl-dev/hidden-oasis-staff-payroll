@@ -111,7 +111,7 @@ export async function POST(request: Request) {
     }
   }
 
-  let route = section === "scheduled" || section === "actual" || section === "leave" ? section : "";
+  let route = section === "scheduled" || section === "actual" || section === "leave" || section === "absence" ? section : "";
   if (section === "leave" && isSil(body.leave_kind)) {
     route = "sil";
     body.leave_kind = "SIL";
