@@ -142,6 +142,7 @@ def _actual_attendance(conn, now: datetime) -> dict:
     )
     records = []
     held = set()
+    intervals = {}
     for row_value in rows:
         row = dict(row_value)
         source = str(row["source"] or "").strip().lower()
@@ -162,20 +163,21 @@ def _actual_attendance(conn, now: datetime) -> dict:
         except (ValueError, TypeError):
             held.add(row["employee_id"])
             continue
+        intervals.setdefault(row["employee_id"], []).append((start, end))
         records.append({
             **_identity(row),
             "recorded_in": start.isoformat(),
             "recorded_out": end.isoformat() if end else None,
             "record_state": "closed_record" if end else "open_record",
         })
-    # One employee may have approved split-shift records; retain closed entries
-    # but hold malformed/conflicting open records rather than assert presence.
-    opens = {}
-    for record in records:
-        if record["record_state"] == "open_record":
-            key = record["source_staff_id"]
-            opens[key] = opens.get(key, 0) + 1
-    held.update(key for key, count in opens.items() if count > 1)
+    # Different sources can report the same punch. Never choose a winner or
+    # let one duplicate invalidate the receiver's entire staffing projection.
+    for staff_id, spans in intervals.items():
+        spans.sort(key=lambda span: span[0])
+        for (_, end), (next_start, _) in zip(spans, spans[1:]):
+            if end is None or next_start < end:
+                held.add(staff_id)
+                break
     records = [row for row in records if row["source_staff_id"] not in held]
     return {
         "state": "records_available" if records else "unverified",
