@@ -1,8 +1,8 @@
 name: Deploy Staff Production
 
-# No automatic deployment on ordinary application merges. A deliberate
-# one-time request file is the only push trigger; manual dispatch is also
-# available. Both paths require successful exact-SHA main CI.
+# Deliberate request only. Never deploy an ordinary main merge. The running
+# production environment must independently require an owner reviewer, and the
+# server must already contain a one-use root-owned exact approval marker.
 on:
   push:
     branches: [main]
@@ -11,14 +11,17 @@ on:
   workflow_dispatch:
     inputs:
       release_sha:
-        description: Exact 40-character verified main SHA to deploy
+        description: Exact current main commit with successful push CI
+        required: true
+        type: string
+      release_tree:
+        description: Independently reviewed full Git tree SHA
         required: true
         type: string
 
 permissions:
   contents: read
   actions: read
-
 concurrency:
   group: staff-production-release
   cancel-in-progress: false
@@ -27,138 +30,152 @@ jobs:
   certify-release:
     runs-on: ubuntu-latest
     outputs:
-      release_sha: ${{ steps.validate.outputs.release_sha }}
+      release_sha: ${{ steps.certify.outputs.release_sha }}
+      release_tree: ${{ steps.certify.outputs.release_tree }}
+      request_sha: ${{ steps.certify.outputs.request_sha }}
+      request_file: ${{ steps.certify.outputs.request_file }}
     steps:
-      - name: Checkout request and complete Git history
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
-
-      - name: Verify explicit release request and exact main CI
-        id: validate
-        shell: bash
+      - name: Certify exact main source and independently supplied tree
+        id: certify
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           RELEASE_INPUT: ${{ inputs.release_sha }}
+          TREE_INPUT: ${{ inputs.release_tree }}
           BEFORE_SHA: ${{ github.event.before }}
           RUN_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            RELEASE_SHA="$RELEASE_INPUT"
-          else
-            mapfile -t changes < <(git diff --name-only --diff-filter=A "$BEFORE_SHA" "$RUN_SHA" -- '.github/deploy-requests/staff-production-*.json')
-            [[ ${#changes[@]} -eq 1 ]] || { echo "Expected exactly one new deployment request"; exit 1; }
-            request="${changes[0]}"
-            [[ -f "$request" ]] || exit 1
-            RELEASE_SHA="$(jq -er '.release_sha | select(type=="string")' "$request")"
-            [[ "$(jq -er '.target_environment' "$request")" == production ]] || exit 1
-          fi
-
-          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid release SHA"; exit 1; }
-          git cat-file -e "$RELEASE_SHA^{commit}"
-          git merge-base --is-ancestor "$RELEASE_SHA" "$RUN_SHA" || {
-            echo "Requested release is not part of this main history"; exit 1;
-          }
-
-          mapfile -t matches < <(
-            gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$RELEASE_SHA&event=push&per_page=100" \
-              --jq '.workflow_runs[] | select(.head_sha == "'$RELEASE_SHA'" and .status == "completed" and .conclusion == "success") | .id'
-          )
-          [[ ${#matches[@]} -ge 1 ]] || {
-            echo "No successful push CI found for the exact release SHA"; exit 1;
-          }
-          echo "Certified $RELEASE_SHA by main CI run ${matches[0]}"
-          echo "release_sha=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
+        run: python3 scripts/certify_staff_release.py
 
   deploy:
     needs: certify-release
-    runs-on: ubuntu-latest
     environment: production
+    runs-on: ubuntu-latest
     timeout-minutes: 65
     steps:
-      - name: Require existing server SSH credentials
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Re-certify after independent production approval before SSH
+        id: recert
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_INPUT: ${{ inputs.release_sha }}
+          TREE_INPUT: ${{ inputs.release_tree }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUN_SHA: ${{ github.sha }}
+        run: python3 scripts/certify_staff_release.py
+      - name: Require stable certificate and existing SSH credentials
         shell: bash
         env:
+          CERT_SHA: ${{ needs.certify-release.outputs.release_sha }}
+          CERT_TREE: ${{ needs.certify-release.outputs.release_tree }}
+          CERT_REQUEST: ${{ needs.certify-release.outputs.request_sha }}
+          CERT_FILE: ${{ needs.certify-release.outputs.request_file }}
+          RECHECK_SHA: ${{ steps.recert.outputs.release_sha }}
+          RECHECK_TREE: ${{ steps.recert.outputs.release_tree }}
+          RECHECK_REQUEST: ${{ steps.recert.outputs.request_sha }}
+          RECHECK_FILE: ${{ steps.recert.outputs.request_file }}
           SERVER_HOST: ${{ secrets.SERVER_HOST }}
           SERVER_USER: ${{ secrets.SERVER_USER }}
           SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_HOST_FINGERPRINT: ${{ secrets.SERVER_HOST_FINGERPRINT }}
         run: |
           set -euo pipefail
-          [[ -n "$SERVER_HOST" && -n "$SERVER_USER" && -n "$SERVER_SSH_KEY" ]] || {
-            echo "Staff production SSH secrets are not configured; no deployment performed." >&2
-            exit 1
-          }
-
-      - name: Deploy exactly the certified source commit with canonical backup and rollback procedure
-        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262 # v1.0.3
+          [[ "$CERT_SHA" == "$RECHECK_SHA" && "$CERT_TREE" == "$RECHECK_TREE" && "$CERT_REQUEST" == "$RECHECK_REQUEST" && "$CERT_FILE" == "$RECHECK_FILE" ]]
+          [[ -n "$SERVER_HOST" && -n "$SERVER_USER" && -n "$SERVER_SSH_KEY" ]]
+          [[ "$SERVER_HOST_FINGERPRINT" =~ ^SHA256:[A-Za-z0-9+/]{43}=?$ ]] || { echo "Verified server host fingerprint required" >&2; exit 1; }
+      - name: Request canonical exact protected Staff release
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262
         env:
           RELEASE_SHA: ${{ needs.certify-release.outputs.release_sha }}
+          RELEASE_TREE: ${{ needs.certify-release.outputs.release_tree }}
+          REQUEST_SHA: ${{ needs.certify-release.outputs.request_sha }}
+          REQUEST_FILE: ${{ needs.certify-release.outputs.request_file }}
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
+          fingerprint: ${{ secrets.SERVER_HOST_FINGERPRINT }}
           port: ${{ secrets.SERVER_PORT || '22' }}
           command_timeout: 55m
-          envs: RELEASE_SHA
+          envs: RELEASE_SHA,RELEASE_TREE,REQUEST_SHA,REQUEST_FILE
           script: |
             set -euo pipefail
-            # Run the entire server deployment as root, including Git access
-            # to /root/repos. Support root or passwordless-sudo SSH identities.
-            HELPER="$(mktemp /tmp/staff-production-release.XXXXXX)"
-            trap 'rm -f "$HELPER"' EXIT
-            cat > "$HELPER" <<'STAFF_ROOT_DEPLOY'
-            #!/usr/bin/env bash
+            # The SSH transport supplies this reviewed inline caller; never run
+            # a user-writable temporary script with sudo.
+            root=(bash -s --)
+            if [[ $(id -u) != 0 ]]; then root=(sudo -n bash -s --); fi
+            "${root[@]}" "$RELEASE_SHA" "$RELEASE_TREE" "$REQUEST_SHA" "$REQUEST_FILE" <<'STAFF_ROOT_DEPLOY'
             set -euo pipefail
-            export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-            RELEASE_SHA="$1"
-            [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-            APP_ROOT=/root/repos/hidden-oasis-staff-payroll
-            test -d "$APP_ROOT/.git"
-            test -r /etc/hiddenoasis/staff-payroll.env
-            cd "$APP_ROOT"
-            test -z "$(git status --porcelain)" || {
-              echo "Dirty server checkout: deployment refused" >&2; exit 1;
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            umask 077
+            RELEASE_SHA="$1"; RELEASE_TREE="$2"; REQUEST_SHA="$3"; REQUEST_FILE="$4"
+            [[ $(id -u) == 0 && "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ && "$RELEASE_TREE" =~ ^[0-9a-f]{40}$ && "$REQUEST_SHA" =~ ^[0-9a-f]{40}$ ]]
+            REPO=/root/repos/hidden-oasis-staff-payroll
+            LOCK=/run/hiddenoasis-connected-workflows.release.lock
+            APPROVALS=/etc/hiddenoasis/staff-release-approvals
+            [[ -d "$REPO/.git" && ! -L "$REPO" && $(stat -c %u "$REPO") == 0 ]]
+            [[ -f "$LOCK" && ! -L "$LOCK" && $(stat -c %u "$LOCK") == 0 ]]
+            [[ $(( 8#$(stat -c %a "$LOCK") & 022 )) == 0 ]]
+            exec 9<>"$LOCK"
+            flock -n 9 || { echo 'Another connected app deployment is active'; exit 1; }
+            [[ -z $(git -C "$REPO" status --porcelain) ]]
+            git -C "$REPO" fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+            [[ $(git -C "$REPO" --no-replace-objects rev-parse origin/main) == "$REQUEST_SHA" ]]
+            [[ $(git -C "$REPO" --no-replace-objects rev-parse "$RELEASE_SHA^{tree}") == "$RELEASE_TREE" ]]
+            if [[ -n "$REQUEST_FILE" ]]; then
+              [[ "$REQUEST_FILE" =~ ^\.github/deploy-requests/staff-production-[A-Za-z0-9_-]+\.json$ ]]
+              [[ $(git -C "$REPO" --no-replace-objects rev-parse "$REQUEST_SHA^") == "$RELEASE_SHA" ]]
+              [[ $(git -C "$REPO" diff --name-status "$RELEASE_SHA" "$REQUEST_SHA") == $'A\t'"$REQUEST_FILE" ]]
+              git -C "$REPO" show "$REQUEST_SHA:$REQUEST_FILE" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); assert d["release_sha"]==sys.argv[1] and d["release_tree"]==sys.argv[2] and d["target_environment"]=="production"' "$RELEASE_SHA" "$RELEASE_TREE"
+            else
+              [[ "$RELEASE_SHA" == "$REQUEST_SHA" ]]
+            fi
+            # Local root marker is independent of this job. Never create it here.
+            check_approval() {
+              python3 -I - "$APPROVALS" "$RELEASE_SHA" "$RELEASE_TREE" "$REQUEST_SHA" "$1" <<'APPROVAL_PY'
+            import json, os, stat, sys
+            from pathlib import Path
+            directory=Path(sys.argv[1]); commit, tree, run, mode=sys.argv[2:]
+            s=directory.lstat(); assert stat.S_ISDIR(s.st_mode) and s.st_uid==os.geteuid() and stat.S_IMODE(s.st_mode)==0o700
+            path=directory/(commit+'.approved'); used=directory/(commit+'.used')
+            assert not os.path.lexists(used)
+            fd=os.open(path, os.O_RDONLY|os.O_NOFOLLOW)
+            with os.fdopen(fd,'rb') as handle:
+                s=os.fstat(handle.fileno()); assert stat.S_ISREG(s.st_mode) and s.st_uid==os.geteuid() and stat.S_IMODE(s.st_mode)==0o600 and s.st_size<=4096
+                assert json.load(handle)=={'release_sha':commit,'release_tree':tree,'request_sha':run}
+            if mode=='consume':
+                # Same filesystem, no overwrite, held deployment lock.
+                os.link(path,used,follow_symlinks=False); path.unlink()
+            else: assert mode=='check'
+            print('Independent Staff release marker verified' if mode=='check' else 'Independent Staff release marker consumed')
+            APPROVAL_PY
             }
-            git fetch --no-tags origin main
-            git cat-file -e "$RELEASE_SHA^{commit}"
-            git merge-base --is-ancestor "$RELEASE_SHA" origin/main || {
-              echo "Server origin/main does not contain release SHA" >&2; exit 1;
-            }
-            git switch --detach "$RELEASE_SHA"
-            # Validate production identity and encryption before first backup.
-            # Never print secrets; the canonical script repeats its own gates.
-            set -a
-            source /etc/hiddenoasis/staff-payroll.env
-            set +a
-            test "${STAFF_PAYROLL_ENV:-}" = production || {
-              echo "Production environment flag is missing" >&2; exit 1;
-            }
-            test -n "${STAFF_PAYROLL_BACKUP_KEY:-}" || {
-              echo "Backup encryption key is missing" >&2; exit 1;
-            }
-            bash "$APP_ROOT/scripts/deploy_production_retained.sh"
-            test "$(cat /var/lib/hiddenoasis/staff-payroll/deployed-sha)" = "$RELEASE_SHA"
-            test "$(readlink -f /opt/hiddenoasis/staff-payroll/current)" = "/opt/hiddenoasis/staff-payroll/releases/$RELEASE_SHA"
-            systemctl is-active --quiet staff-payroll-api.service
-            systemctl is-active --quiet staff-payroll-web.service
-            systemctl is-active --quiet hiddenoasis-staff-integration-worker.service
+            check_approval check
+            # Fresh isolated checkout, dependencies, and fictional test inputs.
+            # Keep failed stages/backups; never run the retired auto-prune wrapper.
+            read -r avail < <(df -PB1 /root | awk 'NR==2 {print $4}'); [[ "$avail" =~ ^[0-9]+$ && "$avail" -ge 2147483648 ]]
+            STAGE=$(mktemp -d /root/staff-protected-source.XXXXXXXX)
+            chmod 0700 "$STAGE"
+            git clone --quiet --no-hardlinks --no-checkout "$REPO" "$STAGE/source"
+            cd "$STAGE/source"
+            git switch --quiet --detach "$RELEASE_SHA"
+            [[ $(git --no-replace-objects rev-parse HEAD) == "$RELEASE_SHA" && $(git --no-replace-objects rev-parse HEAD^{tree}) == "$RELEASE_TREE" && -z $(git status --porcelain) ]]
+            [[ -f /etc/hiddenoasis/staff-payroll.env && ! -L /etc/hiddenoasis/staff-payroll.env && $(stat -c %u /etc/hiddenoasis/staff-payroll.env) == 0 ]]
+            [[ $(stat -c %a /etc/hiddenoasis/staff-payroll.env) =~ ^6[04]0$ ]]
+            check_approval consume
+            env -i PATH="$PATH" HOME="$STAGE" APP_ROOT="$STAGE/source" APP_ENV=/etc/hiddenoasis/staff-payroll.env SOURCE_VENV="$STAGE/validation-venv" STAFF_APPROVED_COMMIT="$RELEASE_SHA" STAFF_APPROVED_TREE="$RELEASE_TREE" bash "$STAGE/source/scripts/deploy_production.sh"
+            [[ $(cat /var/lib/hiddenoasis/staff-payroll/deployed-sha) == "$RELEASE_SHA" && $(readlink -f /opt/hiddenoasis/staff-payroll/current) == "/opt/hiddenoasis/staff-payroll/releases/$RELEASE_SHA" ]]
+            for service in staff-payroll-api.service staff-payroll-web.service hiddenoasis-staff-integration-worker.service; do systemctl is-active --quiet "$service"; done
             curl -fsS http://127.0.0.1:8001/health >/dev/null
             curl -fsS http://127.0.0.1:3001/login >/dev/null
             echo "STAFF_PRODUCTION_DEPLOYMENT_PASS sha=$RELEASE_SHA"
             STAFF_ROOT_DEPLOY
-            chmod 0600 "$HELPER"
-            if [[ "$(id -u)" -eq 0 ]]; then
-              bash "$HELPER" "$RELEASE_SHA"
-            else
-              sudo -n bash "$HELPER" "$RELEASE_SHA"
-            fi
-
       - name: Verify live unauthenticated login endpoint
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl -fLsS --max-time 25 https://staff.hiddenoasis.app/login -o /dev/null
-          echo "STAFF_PUBLIC_LOGIN_OK"
+        run: curl -fLsS --max-time 25 https://staff.hiddenoasis.app/login -o /dev/null
