@@ -335,6 +335,50 @@ def thirteenth_month_net_evidence(run: dict[str, Any]) -> tuple[float | None, st
     return _payroll_net_evidence(evidence, {}, {}, paid=False)
 
 
+def cash_advance_release_evidence(body: dict[str, Any]) -> tuple[float | None, list[str]]:
+    """Check original release evidence without inferring a drawer or bank account."""
+    ca = body.get("cash_advance") if isinstance(body.get("cash_advance"), dict) else {}
+    drawer = body.get("drawer_movement") if isinstance(body.get("drawer_movement"), dict) else None
+    amount, state = _payroll_net_evidence(
+        {"net_pay": ca["amount"]} if "amount" in ca else {}, {}, {}, paid=False,
+    )
+    issues = []
+    if state != "reported" or amount is None or amount <= 0:
+        issues.append("positive_original_advance_amount_required")
+    if str(ca.get("historical_release_reason") or "").strip():
+        issues.append("historical_release_is_not_new_cash")
+    if ca.get("status") and str(ca["status"]).strip() != "Released":
+        issues.append("advance_not_explicitly_released")
+    method = str(ca.get("release_method") or "").strip()
+    confirmed = str(ca.get("release_confirmation_required") or "") == "1"
+    if confirmed and not all(str(ca.get(key) or "").strip() for key in (
+        "released_at", "approved_at", "released_by", "release_reference", "release_method",
+    )):
+        issues.append("attributed_release_evidence_required")
+    if method.lower() == "cash drawer":
+        # A legacy record with no drawer evidence remains reviewable only
+        # when the newer confirmation contract does not apply.
+        if confirmed or ca.get("drawer_movement_id") or drawer:
+            drawer_amount, _ = _payroll_net_evidence(
+                {"net_pay": drawer.get("amount")} if drawer else {}, {}, {}, paid=False,
+            )
+            if not drawer or not all((
+                bool(ca.get("drawer_movement_id")),
+                bool(ca.get("id")),
+                str(drawer.get("id")) == str(ca.get("drawer_movement_id")),
+                str(drawer.get("source_id")) == str(ca.get("id")),
+                drawer.get("source_type") == "Cash Advance",
+                drawer.get("movement_type") == "Cash Out",
+                drawer_amount is not None and drawer_amount == amount,
+                str(drawer.get("movement_date") or "")[:10] == str(ca.get("released_at") or "")[:10],
+                drawer.get("reference") == ca.get("release_reference"),
+            )):
+                issues.append("drawer_release_evidence_mismatch")
+    elif drawer or ca.get("drawer_movement_id"):
+        issues.append("non_drawer_release_has_drawer_evidence")
+    return amount, issues
+
+
 def repayment_settlement_evidence(repayment: dict[str, Any], body: dict[str, Any]) -> tuple[Any, bool, bool, bool]:
     """Shared classification used by Staff preview and Accounting intake."""
     # Payroll deductions do not bring additional cash into the business.
@@ -469,14 +513,32 @@ def canonical_accounting_payload(event_type: str, envelope: dict[str, Any]) -> d
                 links["target_type"] = "staff_13th_month_run"
                 links["target_id"] = str(run_identity)
     elif event_type == "cash_advance.released":
-        amount = _first_positive(cash_advance.get("amount"), body.get("amount"))
-        financial_effect = "cash_out"
+        released_amount, release_issues = cash_advance_release_evidence(body)
+        employee = body.get("employee") if isinstance(body.get("employee"), dict) else {}
+        amount = released_amount if released_amount is not None and not release_issues else 0.0
+        financial_effect = "cash_out" if amount > 0 else "reference_only"
         links = {
             "category": "Employee Cash Advance",
             "subcategory": "Release",
             "payment_method": cash_advance.get("release_method") or body.get("payment_method"),
-            "counterparty_name": cash_advance.get("employee_name") or body.get("employee_name"),
+            "counterparty_name": cash_advance.get("employee_name") or employee.get("full_name") or body.get("employee_name"),
+            "release_date": cash_advance.get("released_at"),
+            "release_reference": cash_advance.get("release_reference"),
+            "staff_employee_id": cash_advance.get("employee_id"),
+            "drawer_movement_id": cash_advance.get("drawer_movement_id"),
         }
+        advance_identity = cash_advance.get("id") or envelope.get("source_record_id")
+        if advance_identity is not None:
+            links["target_type"] = "staff_cash_advance"
+            links["target_id"] = str(advance_identity)
+        if release_issues:
+            proposed_account_id = None
+            links.update({
+                "requires_manual_reconciliation": True,
+                "release_evidence_issues": release_issues,
+                "reported_release_amount": released_amount,
+                "review_instruction": "Reconcile the original release and drawer evidence before posting.",
+            })
     elif event_type == "cash_advance.repaid":
         amount = _first_positive(repayment.get("amount"), body.get("amount"))
         raw_method, settlement_conflict, payroll_deduction, documented_receipt = repayment_settlement_evidence(repayment, body)
