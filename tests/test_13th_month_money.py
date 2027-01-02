@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 from core.payroll_engine import (
     compute_13th_month_basis,
@@ -179,6 +180,25 @@ class ThirteenthMonthMoneyTests(unittest.TestCase):
         self.assertEqual(lines["Base 13th month pay"], 100.00)
         self.assertEqual(lines["Manual adjustment"], 10.01)
         self.assertEqual(lines["Deductions"], 5.01)
+
+    def test_approval_and_lock_do_not_create_cash_payment_events(self) -> None:
+        args = dict(employee_id=1, year=2026, period_label="2026 Annual",
+                    basis_amount=1200, adjustment_amount=10, deductions=5,
+                    release_date="2026-12-15", prepared_by="Owner")
+        with patch("core.integration_accounting.enqueue_13th_month") as enqueue:
+            run_id = save_13th_month_run(self.conn, status="Approved", **args)
+            create_accounting_queue_for_13th_month(self.conn, run_id)
+            enqueue.assert_not_called()
+            self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM accounting_export_queue").fetchone()[0], 0)
+            self.assertEqual(save_13th_month_run(self.conn, status="Paid", **args), run_id)
+            enqueue.assert_called_once_with(self.conn, run_id)
+            self.assertEqual(save_13th_month_run(self.conn, status="Paid", **args), run_id)
+            enqueue.assert_called_once_with(self.conn, run_id)
+            with self.assertRaises(ValueError):
+                save_13th_month_run(self.conn, status="Paid", **dict(args, adjustment_amount=20))
+            self.assertEqual(save_13th_month_run(self.conn, status="Locked", **args), run_id)
+            enqueue.assert_called_once_with(self.conn, run_id)
+            self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM accounting_export_queue").fetchone()[0], 1)
 
     def test_accounting_export_matches_saved_net_to_centavo(self) -> None:
         run_id = save_13th_month_run(
