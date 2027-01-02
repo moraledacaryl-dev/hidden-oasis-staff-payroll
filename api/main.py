@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import secrets
+import sqlite3
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
@@ -225,6 +226,31 @@ def build_app() -> FastAPI:
                     return JSONResponse(status_code=428, content={"detail": "Change your temporary password before continuing."})
             except HTTPException as exc:
                 return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+            except sqlite3.OperationalError as exc:
+                # The signed-session read occurs before the payroll payment
+                # transaction and may itself encounter transient SQLite
+                # contention. Reject the request; never bypass authentication
+                # or automatically retry a disbursement.
+                code = getattr(exc, "sqlite_errorcode", None)
+                busy = (
+                    isinstance(code, int)
+                    and code & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+                ) or (
+                    code is None
+                    and str(exc).lower() in {"database is locked", "database table is locked"}
+                )
+                route_parts = path.rstrip("/").split("/")
+                if (
+                    busy and request.method == "POST"
+                    and len(route_parts) == 7
+                    and route_parts[:5] == ["", "api", "v1", "payroll", "runs"]
+                    and route_parts[5].isdigit()
+                    and route_parts[6] == "mark-paid"
+                ):
+                    return JSONResponse(status_code=409, content={
+                        "detail": "Payroll is busy. Refresh the original run before any retry; do not repeat a disbursement."
+                    })
+                raise
         response = await call_next(request)
         if impersonation_context and request.method not in {"GET", "HEAD", "OPTIONS"}:
             log_impersonated_action(
