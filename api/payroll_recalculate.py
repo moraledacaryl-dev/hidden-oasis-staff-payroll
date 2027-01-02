@@ -49,7 +49,11 @@ def _apply_manual(result: Any, adjustment: dict[str, Any] | None) -> Any:
     earning = money(adjustment.get("additional_earning") or 0)
     other = money(adjustment.get("other_deduction") or 0)
     statutory_catchup = money(adjustment.get("statutory_catchup") or 0)
-    cash = money(adjustment.get("cash_advance_amount") or 0)
+    # A statutory catch-up-only adjustment has no cash-advance override.
+    # Preserve the computed deduction; an explicitly saved zero still means
+    # the owner chose not to deduct the advance in this draft.
+    saved_cash = adjustment.get("cash_advance_amount")
+    cash = money(result.cash_advance_deduction or 0) if saved_cash is None else money(saved_cash)
 
     result.other_earnings = money(money(result.other_earnings or 0) + earning)
     result.gross_pay = money(money(result.gross_pay or 0) + earning)
