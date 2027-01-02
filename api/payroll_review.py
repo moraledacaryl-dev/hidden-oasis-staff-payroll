@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
+import math
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException
@@ -133,37 +134,43 @@ def _fetch_leave_rows(conn, employee_id: int, period_start: str, period_end: str
             if not start_date or not end_date:
                 continue
             days = row.get(days_col) if days_col else None
-            rows.append({"type": leave_type, "start": start_date, "end": end_date, "days": days})
+            rows.append({"type": leave_type, "start": start_date, "end": end_date, "days": days,
+                         "status": str(row.get(status_col) or "").strip() if status_col else ""})
     return rows
 
 
 def _leave_summaries(conn, employee_id: int, period_start: str, period_end: str) -> list[str]:
     rows = _fetch_leave_rows(conn, employee_id, period_start, period_end)
-    if not rows:
+    cutoff_start = _parse_date(period_start)
+    cutoff_end = _parse_date(period_end)
+    if not cutoff_start or not cutoff_end:
         return []
-    rows.sort(key=lambda row: (str(row["type"]).lower(), row["start"], row["end"]))
-    merged: list[dict[str, Any]] = []
-    for row in rows:
-        current = merged[-1] if merged else None
-        if current and current["type"] == row["type"] and row["start"] <= current["end"] + timedelta(days=1):
-            current["end"] = max(current["end"], row["end"])
-            current["days"] = None
-        else:
-            merged.append(dict(row))
+    # Keep individual source requests and their approval status. Merging
+    # adjacent or overlapping fractional requests into a calendar span
+    # invents paid days and can mix pending leave with approved leave.
+    rows.sort(key=lambda row: (str(row["type"]).lower(), row["start"], row["end"], row["status"]))
     summaries: list[str] = []
-    for row in merged:
-        start_date = row["start"]
-        end_date = row["end"]
-        if row.get("days") not in (None, ""):
-            try:
-                day_count = float(row["days"])
-            except (TypeError, ValueError):
-                day_count = (end_date - start_date).days + 1
-        else:
-            day_count = (end_date - start_date).days + 1
-        days_text = f"{day_count:g} day" + ("" if day_count == 1 else "s")
+    for row in rows:
+        start_date = max(row["start"], cutoff_start)
+        end_date = min(row["end"], cutoff_end)
+        if end_date < start_date:
+            continue
         date_text = _fmt_date(start_date) if start_date == end_date else f"{_fmt_date(start_date)}–{_fmt_date(end_date)}"
-        summaries.append(f"{row['type']}: {date_text} ({days_text})")
+        status = row["status"] or "Status unavailable"
+        days = row.get("days")
+        try:
+            day_count = float(days)
+            if day_count < 0 or not math.isfinite(day_count):
+                raise ValueError
+            days_text = f"{day_count:g} day" + ("" if day_count == 1 else "s")
+            if start_date != row["start"] or end_date != row["end"]:
+                # No date-level allocation is available in this summary.
+                # Report the original request quantity, not inferred cutoff pay.
+                days_text += " reported across full request"
+        except (TypeError, ValueError, OverflowError):
+            days_text = "request quantity unavailable"
+        label = f"{row['type']}: {date_text} ({days_text})"
+        summaries.append(f"{label} · {status}")
     return summaries
 
 
