@@ -271,33 +271,57 @@ def build_payroll_preflight_checks(conn: sqlite3.Connection, period_start: str, 
     if pending_leaves:
         add("Warning", "Leaves", "Pending leave requests overlap the cutoff.", pending_leaves, "Approve/reject or classify before payroll approval.")
 
+    # A log for one shift must not clear the missing-log warning for a
+    # second shift on the same employee-day. Legacy day-level logs can
+    # establish coverage only when the day's shift is unambiguous.
+    scheduled_rows = trusted_scheduled_workdays(conn, period_start, period_end)
+    shifts_per_day: dict[tuple[int, str], int] = defaultdict(int)
+    for sched in scheduled_rows:
+        shifts_per_day[(int(sched["employee_id"]), str(sched["work_date"])[:10])] += 1
+    time_log_columns = {str(row["name"]) for row in fetchall(conn, "PRAGMA table_info(time_logs)")}
+    has_shift_link = "scheduled_shift_id" in time_log_columns
+    shift_select = "scheduled_shift_id" if has_shift_link else "NULL AS scheduled_shift_id"
+    logs = fetchall(
+        conn,
+        f"""
+        SELECT employee_id, work_date, {shift_select}
+        FROM time_logs
+        WHERE date(work_date) BETWEEN date(?) AND date(?)
+          AND attendance_status!='Rejected'
+        """,
+        (period_start, period_end),
+    )
+    linked_logs = {
+        (int(row["employee_id"]), str(row["work_date"])[:10], int(row["scheduled_shift_id"]))
+        for row in logs if row.get("scheduled_shift_id")
+    }
+    unlinked_days = {
+        (int(row["employee_id"]), str(row["work_date"])[:10])
+        for row in logs if not row.get("scheduled_shift_id")
+    }
     missing_logs = 0
-    for sched in trusted_scheduled_workdays(conn, period_start, period_end):
-        employee_id = int(sched.get("employee_id") or 0)
-        work_date = str(sched.get("work_date"))
-        log = fetchone(
-            conn,
-            """
-            SELECT id FROM time_logs
-            WHERE employee_id=? AND work_date=? AND attendance_status!='Rejected'
-            LIMIT 1
-            """,
-            (employee_id, work_date),
+    for sched in scheduled_rows:
+        employee_id = int(sched["employee_id"])
+        work_date = str(sched["work_date"])[:10]
+        day = (employee_id, work_date)
+        shift_id = int(sched.get("scheduled_shift_id") or 0)
+        covered = (employee_id, work_date, shift_id) in linked_logs or (
+            shifts_per_day[day] == 1 and day in unlinked_days
         )
         leave = fetchone(
             conn,
             """
             SELECT id FROM leave_requests
             WHERE employee_id=? AND status='Approved'
-              AND start_date<=? AND end_date>=?
+              AND date(start_date)<=date(?) AND date(end_date)>=date(?)
             LIMIT 1
             """,
             (employee_id, work_date, work_date),
         )
-        if not log and not leave:
+        if not covered and not leave:
             missing_logs += 1
     if missing_logs:
-        add("Warning", "Attendance", "Scheduled workdays have no time log and no approved leave.", missing_logs, "These become unpaid absences in payroll; verify if correct.")
+        add("Warning", "Attendance", "Scheduled shifts have no matching time log and no approved leave.", missing_logs, "Verify or link the missing shift evidence; an unlinked day log cannot cover multiple shifts.")
 
     missing_out = fetchone(conn, "SELECT COUNT(*) AS c FROM time_logs WHERE work_date BETWEEN ? AND ? AND is_absent=0 AND NULLIF(TRIM(COALESCE(actual_in,'')), '') IS NOT NULL AND NULLIF(TRIM(COALESCE(actual_out,'')), '') IS NULL", (period_start, period_end))["c"]
     if missing_out:
