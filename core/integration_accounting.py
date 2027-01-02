@@ -196,15 +196,20 @@ def build_cash_advance_release_payload(conn, cash_advance_id: int) -> dict[str, 
         raise ValueError(f"Cash advance {cash_advance_id} not found")
     emp = fetchone(conn, "SELECT employee_code, full_name, department, position FROM employees WHERE id=?", (ca["employee_id"],))
     drawer = fetchone(conn, "SELECT * FROM cash_drawer_movements WHERE id=?", (ca.get("drawer_movement_id"),)) if ca.get("drawer_movement_id") else None
+    from core.integration_outbox import cash_advance_release_evidence
+
     credit = get_setting(conn, "drawer_cash_account", "Cash in Drawer") if ca.get("release_method") == "Cash Drawer" else ca.get("release_method") or "Cash / Bank"
     payload = {
         "employee": emp,
         "cash_advance": ca,
         "drawer_movement": drawer,
-        "journal_preview": [
-            {"debit_account": get_setting(conn, "employee_ca_account", "Employee Cash Advance Receivable"), "credit_account": credit, "amount": _money(ca.get("amount")), "memo": f"Cash advance release - {emp.get('full_name') if emp else ''}"}
-        ],
     }
+    released_amount, issues = cash_advance_release_evidence(payload)
+    payload["journal_preview"] = [
+        {"debit_account": get_setting(conn, "employee_ca_account", "Employee Cash Advance Receivable"),
+         "credit_account": credit, "amount": released_amount,
+         "memo": f"Cash advance release - {emp.get('full_name') if emp else ''}"}
+    ] if not issues else []
     event = _event("cash_advance.released", f"cash-advance-release:{cash_advance_id}", "Cash Advance", cash_advance_id, payload)
     event.update(payload)
     return event
