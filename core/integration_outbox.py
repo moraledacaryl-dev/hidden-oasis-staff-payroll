@@ -7,11 +7,12 @@ import sqlite3
 import urllib.error
 import urllib.request
 from datetime import timedelta
+from decimal import InvalidOperation
 from typing import Any
 
 from core.active_employee_status import is_active_employee_status
 from core.db import fetchall, fetchone, now_iso
-from core.money import money_or_zero
+from core.money import money_decimal, money_or_zero
 from core.observability import utc_now, utc_storage_iso
 
 STATUS_PENDING = "Pending"
@@ -306,6 +307,28 @@ def _first_positive(*values: Any) -> float:
     return 0.0
 
 
+def _payroll_net_evidence(totals: dict[str, Any], run: dict[str, Any], body: dict[str, Any], *, paid: bool) -> tuple[float | None, str]:
+    """Use explicit net evidence, never gross as a substitute for a payable."""
+    values = [record["net_pay"] for record in (totals, run) if "net_pay" in record]
+    # Retain the legacy explicit payment amount when no net field was reported.
+    # It must never replace an explicit zero, missing-value field or conflict.
+    if not values and paid and "amount" in body:
+        values = [body["amount"]]
+    if not values:
+        return None, "not_reported"
+    if any(value is None or value == "" or isinstance(value, bool) for value in values):
+        return None, "not_reported"
+    try:
+        amounts = [money_decimal(value) for value in values]
+        if any(not amount.is_finite() or amount < 0 for amount in amounts):
+            return None, "invalid"
+    except (InvalidOperation, TypeError, ValueError, OverflowError):
+        return None, "invalid"
+    if any(amount != amounts[0] for amount in amounts):
+        return None, "conflicting"
+    return float(amounts[0]), "reported"
+
+
 def canonical_accounting_payload(event_type: str, envelope: dict[str, Any]) -> dict[str, Any]:
     """Translate Staff's durable event envelope to Accounting's review contract."""
     if event_type not in ACCOUNTING_FINANCIAL_EVENTS:
@@ -330,24 +353,46 @@ def canonical_accounting_payload(event_type: str, envelope: dict[str, Any]) -> d
     links: dict[str, Any] = {}
     proposed_journal: dict[str, Any] | None = None
 
-    if event_type == "payroll.run.approved":
-        amount = _first_positive(totals.get("net_pay"), totals.get("gross_pay"), run.get("net_pay"), run.get("gross_pay"))
-        financial_effect = "payable"
-        links = {
-            "supplier_name": "Employees",
-            "payable_type": "payroll",
-            "due_date": run.get("payment_date") or body.get("payment_date"),
-            "category": "Payroll",
-        }
-    elif event_type == "payroll.run.paid":
-        amount = _first_positive(totals.get("net_pay"), run.get("net_pay"), body.get("amount"))
-        financial_effect = "cash_out"
-        links = {
-            "category": "Payroll",
-            "subcategory": "Net Pay",
-            "payment_method": run.get("payment_method") or body.get("payment_method"),
-            "counterparty_name": "Employees",
-        }
+    if event_type in {"payroll.run.approved", "payroll.run.paid"}:
+        paid = event_type == "payroll.run.paid"
+        reported_net, net_state = _payroll_net_evidence(totals, run, body, paid=paid)
+        if reported_net is not None and reported_net > 0:
+            amount = reported_net
+            financial_effect = "cash_out" if paid else "payable"
+            links = {
+                "category": "Payroll",
+                "subcategory": "Net Pay",
+                "payment_method": run.get("payment_method") or body.get("payment_method"),
+                "counterparty_name": "Employees",
+            } if paid else {
+                "supplier_name": "Employees",
+                "payable_type": "payroll",
+                "due_date": run.get("payout_date") or run.get("payment_date") or body.get("payment_date"),
+                "category": "Payroll",
+            }
+        else:
+            # Accounting's reference-only intake cannot post a cash movement or
+            # payable. Preserve the original source record link and distinguish
+            # a genuinely reported zero from unavailable or conflicting net pay.
+            financial_effect = "reference_only"
+            amount = 0.0
+            proposed_account_id = None
+            links = {
+                "category": "Payroll",
+                "subcategory": "Net Pay Evidence",
+                "net_pay_evidence": net_state,
+                "reported_net_pay": reported_net,
+                "requires_manual_reconciliation": net_state != "reported",
+                "review_instruction": (
+                    "Reported net pay is zero; reconcile any gross payroll and deductions separately."
+                    if net_state == "reported" else
+                    "Verify the original net pay evidence; do not infer a payable or cash release."
+                ),
+            }
+            run_identity = envelope.get("source_record_id") or run.get("id")
+            if run_identity is not None:
+                links["target_type"] = "staff_payroll_run"
+                links["target_id"] = str(run_identity)
     elif event_type == "payroll.13th_month.paid":
         amount = _first_positive(run.get("net_13th_pay"), totals.get("net_pay"), body.get("amount"))
         financial_effect = "cash_out"

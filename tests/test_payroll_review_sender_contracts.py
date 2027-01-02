@@ -12,6 +12,7 @@ from api.payroll_adjustments import ensure_schema
 from core.db import init_db, now_iso
 from core.integration_accounting import build_payroll_run_payload
 from core.integration_operations import build_payroll_ready_payload
+from core.integration_outbox import canonical_accounting_payload
 from core.quality import build_payroll_preflight_checks, summarize_checks
 from tests.test_multi_cash_advance_payroll import _seed_advance, _seed_employee, _seed_run
 
@@ -112,3 +113,24 @@ class PayrollReviewSenderTests(unittest.TestCase):
                 self.assertEqual(event["payload"]["totals"][field], amount)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM cash_advance_repayments").fetchone()[0], 0)
         self.assertEqual(self.conn.execute("SELECT remaining_balance FROM cash_advances").fetchone()[0], 300)
+
+    def test_zero_net_payroll_source_epoch_stays_nonfinancial_at_receiver_boundary(self):
+        self.conn.execute(
+            """UPDATE payroll_items SET gross_pay=1000,regular_pay=1000,
+               cash_advance_deduction=1000,total_deductions=1000,net_pay=0
+               WHERE payroll_run_id=?""", (self.run_id,)
+        )
+        for status, expected_event in (("Approved", "payroll.run.approved"), ("Paid", "payroll.run.paid")):
+            with self.subTest(status=status):
+                self.conn.execute("UPDATE payroll_runs SET status=? WHERE id=?", (status, self.run_id))
+                event = build_payroll_run_payload(self.conn, self.run_id)
+                self.assertEqual(event["event_type"], expected_event)
+                self.assertEqual(event["payload"]["totals"]["gross_pay"], 1000)
+                self.assertEqual(event["payload"]["totals"]["net_pay"], 0)
+                adapted = canonical_accounting_payload(expected_event, event)
+                self.assertEqual(adapted["financial_effect"], "reference_only")
+                self.assertEqual(adapted["amount"], 0)
+                self.assertEqual(adapted["source_entity_id"], str(self.run_id))
+                self.assertEqual(adapted["proposed_links"]["target_id"], str(self.run_id))
+                self.assertEqual(adapted["proposed_links"]["reported_net_pay"], 0)
+                self.assertEqual(adapted["idempotency_key"], f"{event['external_source']}:{event['external_id']}:1")
