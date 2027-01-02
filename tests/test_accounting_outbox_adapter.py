@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from core.integration_accounting import build_cash_advance_repayment_payload
+from core.integration_accounting import build_cash_advance_repayment_payload, build_13th_month_payload
 
 from core.integration_outbox import (
     ACCOUNTING_EMPLOYEE_ENDPOINT,
@@ -189,7 +189,7 @@ class AccountingOutboxAdapterTests(unittest.TestCase):
     def test_thirteenth_month_without_method_remains_unspecified(self):
         result = canonical_accounting_payload(
             "payroll.13th_month.paid",
-            _envelope("payroll.13th_month.paid", {"run": {"net_13th_pay": 9000}}),
+            _envelope("payroll.13th_month.paid", {"run": {"net_13th_pay": 9000, "status": "Paid"}}),
         )
         self.assertIsNone(result["proposed_links"]["payment_method"])
 
@@ -350,12 +350,49 @@ class AccountingOutboxAdapterTests(unittest.TestCase):
                     self.assertTrue(adapted["proposed_links"]["requires_manual_reconciliation"])
                     self.assertNotIn("settlement_source", adapted["proposed_links"])
 
+    def test_13th_month_sender_requires_paid_status_and_saved_positive_net(self):
+        for status, net, effect in (
+            ("Approved", 750.25, "reference_only"),
+            ("Locked", 750.25, "reference_only"),
+            ("Draft", 750.25, "reference_only"),
+            (None, 750.25, "reference_only"),
+            ("Paid", 0, "reference_only"),
+            ("Paid", None, "reference_only"),
+            ("Paid", -1, "reference_only"),
+            ("Paid", 750.25, "cash_out"),
+        ):
+            with self.subTest(status=status, net=net):
+                run = {"id": 42, "employee_id": 2, "year": 2026,
+                       "status": status, "net_13th_pay": net, "release_date": "2026-12-20"}
+                employee = {"employee_code": "SYN", "full_name": "Synthetic"}
+                with patch("core.integration_accounting.fetchone", side_effect=[run, employee]), patch(
+                    "core.integration_accounting.fetchall", return_value=[]
+                ), patch("core.integration_accounting.get_setting", side_effect=lambda conn, key, default: default):
+                    event = build_13th_month_payload(None, 42)
+                # A legacy amount field cannot override missing or zero net.
+                event["payload"]["amount"] = 1000
+                adapted = canonical_accounting_payload(event["event_type"], event)
+                self.assertEqual(adapted["financial_effect"], effect)
+                self.assertEqual(adapted["source_entity_id"], "42")
+                self.assertEqual(adapted["idempotency_key"], f"hidden_oasis_staff_payroll:13th-month:42:{status}:1")
+                self.assertEqual(adapted["proposed_links"]["release_date"], "2026-12-20")
+                self.assertEqual(adapted, canonical_accounting_payload(event["event_type"], event))
+                self.assertEqual(bool(event["journal_preview"]), effect == "cash_out")
+                if effect == "cash_out":
+                    self.assertEqual(adapted["amount"], 750.25)
+                    self.assertEqual(event["journal_preview"][0]["amount"], 750.25)
+                else:
+                    self.assertEqual(adapted["amount"], 0)
+                    self.assertIsNone(adapted["proposed_account_id"])
+                    self.assertEqual(adapted["proposed_links"]["target_type"], "staff_13th_month_run")
+                    self.assertEqual(adapted["proposed_links"]["target_id"], "42")
+
     def test_13th_month_payment_is_cash_out(self):
         result = canonical_accounting_payload(
             "payroll.13th_month.paid",
             _envelope(
                 "payroll.13th_month.paid",
-                {"run": {"net_13th_pay": 9000}},
+                {"run": {"net_13th_pay": 9000, "status": "Paid"}},
             ),
         )
         self.assertEqual(result["financial_effect"], "cash_out")
