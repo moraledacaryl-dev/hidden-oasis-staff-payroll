@@ -329,6 +329,12 @@ def _payroll_net_evidence(totals: dict[str, Any], run: dict[str, Any], body: dic
     return float(amounts[0]), "reported"
 
 
+def thirteenth_month_net_evidence(run: dict[str, Any]) -> tuple[float | None, str]:
+    """Only the saved run's explicit net is evidence of its payment amount."""
+    evidence = {"net_pay": run["net_13th_pay"]} if "net_13th_pay" in run else {}
+    return _payroll_net_evidence(evidence, {}, {}, paid=False)
+
+
 def repayment_settlement_evidence(repayment: dict[str, Any], body: dict[str, Any]) -> tuple[Any, bool, bool, bool]:
     """Shared classification used by Staff preview and Accounting intake."""
     # Payroll deductions do not bring additional cash into the business.
@@ -432,14 +438,36 @@ def canonical_accounting_payload(event_type: str, envelope: dict[str, Any]) -> d
                 links["target_type"] = "staff_payroll_run"
                 links["target_id"] = str(run_identity)
     elif event_type == "payroll.13th_month.paid":
-        amount = _first_positive(run.get("net_13th_pay"), totals.get("net_pay"), body.get("amount"))
-        financial_effect = "cash_out"
+        # Legacy sender labelled even Approved and Locked snapshots as paid.
+        # Only actual, explicit Paid status and positive net evidence may
+        # propose a cash release. Locking is not a second payment.
+        status = str(run.get("status") or "").strip()
+        reported_net, evidence = thirteenth_month_net_evidence(run)
         links = {
             "category": "Payroll",
             "subcategory": "13th Month Pay",
             "payment_method": run.get("payment_method") or body.get("payment_method"),
             "counterparty_name": "Employees",
+            "release_date": run.get("release_date"),
         }
+        if status == "Paid" and reported_net is not None and reported_net > 0:
+            amount = reported_net
+            financial_effect = "cash_out"
+        else:
+            financial_effect = "reference_only"
+            proposed_account_id = None
+            links.update({
+                "payment_method": None,
+                "reported_status": status or None,
+                "reported_net_13th_pay": reported_net,
+                "net_pay_evidence": evidence,
+                "requires_manual_reconciliation": True,
+                "review_instruction": "Verify the original paid 13th-month record; never post approved, locked, zero or unavailable net as another cash release.",
+            })
+            run_identity = envelope.get("source_record_id") or run.get("id")
+            if run_identity is not None:
+                links["target_type"] = "staff_13th_month_run"
+                links["target_id"] = str(run_identity)
     elif event_type == "cash_advance.released":
         amount = _first_positive(cash_advance.get("amount"), body.get("amount"))
         financial_effect = "cash_out"
