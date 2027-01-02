@@ -217,15 +217,9 @@ def build_cash_advance_repayment_payload(conn, repayment_id: int) -> dict[str, A
     # financial account. We cannot reliably pick that account from a legacy
     # repayment row, so manual/unknown-method rows must not advertise the
     # payroll-deduction journal as a valid posting.
-    repayment_method = str(
-        repayment.get("payment_method") or repayment.get("method") or ""
-    ).strip().lower().replace("-", "_").replace(" ", "_")
-    source = str(repayment.get("source") or "").strip().lower()
-    is_payroll_deduction = (
-        repayment_method in {"payroll_deduction", "salary_deduction"}
-        or source == "payroll"
-        or (repayment.get("payroll_run_id") is not None and source != "manual")
-    )
+    from core.integration_outbox import repayment_settlement_evidence
+
+    _, settlement_conflict, is_payroll_deduction, _ = repayment_settlement_evidence(repayment, {})
     journal_preview = (
         [
             {
@@ -245,6 +239,8 @@ def build_cash_advance_repayment_payload(conn, repayment_id: int) -> dict[str, A
         "receiver_instruction": (
             "Payroll deduction: settle Salaries Payable against Employee Cash Advance Receivable."
             if is_payroll_deduction else
+            "Conflicting repayment evidence: reconcile the original payment method and payroll-run link before posting."
+            if settlement_conflict else
             "Manual or unclassified repayment: verify the actual receiving cash/bank/GCash account "
             "before posting Dr receiving account / Cr Employee Cash Advance Receivable."
         ),
