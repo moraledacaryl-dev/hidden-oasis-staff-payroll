@@ -14,6 +14,8 @@ from api.cash_advances import (
     approve_cash_advance,
     cancel_cash_advance,
     confirm_cash_advance_release,
+    HistoricalReleasePayload,
+    record_past_cash_advance_release,
     save_cash_advance,
     LifecyclePayload,
 )
@@ -97,6 +99,65 @@ class ConfirmedCashAdvanceReleaseTests(unittest.TestCase):
             return [dict(r) for r in conn.execute(query, params)]
         finally:
             conn.close()
+
+    def historical(self, advance_id, date="2026-10-20", user=None, confirmed=True):
+        with (
+            patch("api.cash_advances.require_cash_advance_editor", return_value=user or self.user),
+            patch("api.cash_advances.get_conn", side_effect=self.connection),
+        ):
+            return record_past_cash_advance_release(
+                advance_id, HistoricalReleasePayload(
+                    release_date=date, reason="Owner confirmed prior handover",
+                    confirmed_received=confirmed,
+                ), authorization="Bearer test", x_api_key=None,
+            )
+
+    def seed_paid_payroll(self, advance_id):
+        with get_conn(self.path) as conn:
+            conn.execute("INSERT INTO payroll_runs VALUES (1,'Paid','2026-10-16','2026-10-31')")
+            conn.execute("""
+                INSERT INTO cash_advance_repayments
+                    (cash_advance_id,employee_id,payroll_run_id,source,amount,repayment_date,payment_date,created_at)
+                VALUES (?,1,1,'Payroll',2500,'2026-11-01','2026-11-01','2026-11-01')
+            """, (advance_id,))
+            conn.execute("UPDATE cash_advances SET status='Partially Paid' WHERE id=?", (advance_id,))
+            conn.commit()
+
+    def test_owner_reconciles_past_release_without_money_movement(self):
+        advance_id = self.advance()
+        self.seed_paid_payroll(advance_id)
+        before = self.read("SELECT * FROM cash_advance_repayments")
+        self.assertFalse(self.historical(advance_id)["already_recorded"])
+        self.assertTrue(self.historical(advance_id)["already_recorded"])
+        advance = self.read("SELECT * FROM cash_advances WHERE id=?", (advance_id,))[0]
+        self.assertEqual(advance["released_at"], "2026-10-20")
+        self.assertEqual(advance["status"], "Partially Paid")
+        self.assertEqual(advance["ledger_opening_balance"], 3000)
+        self.assertIsNone(advance["release_method"])
+        self.assertEqual(self.read("SELECT * FROM cash_advance_repayments"), before)
+        self.assertEqual(len(self.read("SELECT * FROM cash_advance_lifecycle_events WHERE reason LIKE 'Past release recorded%'")), 1)
+        self.assertEqual(self.read("SELECT * FROM cash_drawer_movements"), [])
+        self.assertFalse(self.read("SELECT name FROM sqlite_master WHERE name='integration_outbox'"))
+        with self.assertRaises(HTTPException) as conflict:
+            self.historical(advance_id, date="2026-10-21")
+        self.assertEqual(conflict.exception.status_code, 409)
+
+    def test_past_release_enforces_owner_attestation_and_date_order(self):
+        advance_id = self.advance()
+        with self.assertRaises(HTTPException) as missing:
+            self.historical(advance_id)
+        self.assertEqual(missing.exception.status_code, 409)
+        self.seed_paid_payroll(advance_id)
+        for kwargs, code in [
+            ({"user": {"role_key": "payroll"}}, 403),
+            ({"confirmed": False}, 422),
+            ({"date": "2026-10-19"}, 422),
+            ({"date": "2026-11-02"}, 422),
+        ]:
+            with self.subTest(kwargs=kwargs), self.assertRaises(HTTPException) as error:
+                self.historical(advance_id, **kwargs)
+            self.assertEqual(error.exception.status_code, code)
+        self.assertIsNone(self.read("SELECT released_at FROM cash_advances WHERE id=?", (advance_id,))[0]["released_at"])
 
     def test_approval_does_not_create_release_outbox(self):
         advance_id = self.advance()

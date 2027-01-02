@@ -201,8 +201,9 @@ def build_app() -> FastAPI:
                         "target_id": int(user["id"]),
                         "target_name": user.get("display_name") or "",
                     }
-                # Temporary passwords are now a dismissible UI reminder, not an API blocker.
-                # Staff can continue using self-service pages and change the password when convenient.
+                if (not impersonator and role_to_key(user.get("role")) != ROLE_OWNER
+                        and user.get("password_change_enforced") and path.rstrip("/") not in exempt):
+                    return JSONResponse(status_code=428, content={"detail": "Change your temporary password before continuing."})
             except HTTPException:
                 pass
         response = await call_next(request)

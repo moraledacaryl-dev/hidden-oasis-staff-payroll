@@ -6,6 +6,7 @@ import hashlib
 from http.cookiejar import CookieJar
 import json
 import os
+import runpy
 from pathlib import Path
 import socket
 import subprocess
@@ -63,7 +64,13 @@ with tempfile.TemporaryDirectory(prefix="staff-package-smoke-") as temp:
     child = start(data)
     try:
         catalogue = request("/api/training/catalogue")
-        assert len(catalogue["lessons"]) == 29
+        source = runpy.run_path(str(Path(__file__).resolve().parents[1] / "training/catalogue.py"))
+        expected_ids = [lesson["id"] for lesson in source["ALL"]]
+        actual_ids = [lesson["id"] for lesson in catalogue["lessons"]]
+        assert catalogue["version"] == source["VERSION"], catalogue["version"]
+        assert {"personal-password", "cash-past-release"} <= set(expected_ids)
+        assert len(expected_ids) == len(set(expected_ids)), "Duplicate lesson IDs in source"
+        assert actual_ids == expected_ids, (expected_ids, actual_ids)
         request("/api/training/profile", {"name": "Package learner", "pin": "385924", "path": "owner", "create": True})
         exercise = request("/api/training/start", {"lesson_id": "schedule-add"})
         assert "access_token" not in exercise

@@ -3,17 +3,26 @@ import { ACCESS_TOKEN_COOKIE, NAME_COOKIE, ROLE_COOKIE } from "@/lib/session-cli
 import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
-const allowed = new Set(["catalogue", "profile", "logout", "start", "current", "draft", "check", "report", "trainer", "review", "reset-pin"]);
+const allowed = new Set(["catalogue", "profile", "logout", "start", "current", "draft", "check", "report", "trainer", "review", "reset-pin", "prelesson", "video"]);
 
 async function proxy(request: Request, context: { params: Promise<{ action: string }> }) {
   const { action } = await context.params;
   if (process.env.STAFF_PAYROLL_TRAINING !== "1" || !allowed.has(action)) return NextResponse.json({ detail: "Not found" }, { status: 404 });
   const headers = await backendHeaders(true, false);
   if (action === "trainer") headers["X-Training-Key"] = request.headers.get("X-Training-Key") || "";
-  const response = await fetch(`${apiBaseUrl()}/api/v1/training/${action}`, {
+  const query = ["video","prelesson"].includes(action) && request.method === "GET" ? new URL(request.url).search : "";
+  if (action === "video" && request.headers.has("Range")) headers["Range"] = request.headers.get("Range") || "";
+  const response = await fetch(`${apiBaseUrl()}/api/v1/training/${action}${query}`, {
     method: request.method, headers, cache: "no-store",
     ...(request.method === "POST" ? { body: await request.text() } : {}),
   });
+  if (action === "video") {
+    const streamHeaders = new Headers({"Cache-Control":"no-store"});
+    for (const name of ["Content-Type","Content-Length","Content-Range","Accept-Ranges"]) {
+      const value=response.headers.get(name); if(value) streamHeaders.set(name,value);
+    }
+    return new NextResponse(response.body,{status:response.status,headers:streamHeaders});
+  }
   const data = await response.json().catch(() => ({ detail: "Training is unavailable. Reopen the training app." }));
   // Local training is HTTP loopback. Production session cookie settings stay unchanged.
   const options = { path: "/", httpOnly: true, sameSite: "strict" as const, secure: false, maxAge: 60 * 60 * 24 * 365 };

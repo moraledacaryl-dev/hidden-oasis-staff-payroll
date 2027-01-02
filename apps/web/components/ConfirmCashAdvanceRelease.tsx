@@ -6,8 +6,8 @@ import { AppDrawer } from "@/components/AppSurface";
 import { clientRequest } from "@/lib/client-request";
 
 export function ConfirmCashAdvanceRelease({
-  advanceId, employeeName, amount, advanceDate,
-}: { advanceId: number; employeeName: string; amount: number; advanceDate: string }) {
+  advanceId, employeeName, amount, advanceDate, historical = false,
+}: { advanceId: number; employeeName: string; amount: number; advanceDate: string; historical?: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -19,11 +19,13 @@ export function ConfirmCashAdvanceRelease({
     setBusy(true);
     setError("");
     const payload = {
-      action: "release",
+      action: historical ? "record-past-release" : "release",
       cash_advance_id: advanceId,
       release_date: String(formData.get("release_date") || ""),
-      release_method: String(formData.get("release_method") || ""),
-      reference: String(formData.get("reference") || "").trim() || null,
+      ...(historical ? { reason: String(formData.get("reason") || "").trim() } : {
+        release_method: String(formData.get("release_method") || ""),
+        reference: String(formData.get("reference") || "").trim() || null,
+      }),
       confirmed_received: formData.get("confirmed_received") === "on",
     };
     try {
@@ -47,12 +49,12 @@ export function ConfirmCashAdvanceRelease({
   }
 
   return <>
-    <button className="button secondary" type="button" onClick={() => { setError(""); setOpen(true); }}>Confirm funds issued</button>
+    <button className="button secondary" type="button" onClick={() => { setError(""); setOpen(true); }}>{historical ? "Record past release" : "Confirm funds issued"}</button>
     <AppDrawer
       open={open}
       eyebrow="Cash advance release"
-      title={`Confirm release to ${employeeName}`}
-      description={`Advance #${advanceId} · ₱${amount.toLocaleString("en-PH", { minimumFractionDigits: 2 })}. Approval alone does not mean funds were disbursed.`}
+      title={historical ? `Record a past release to ${employeeName}` : `Confirm release to ${employeeName}`}
+      description={`Advance #${advanceId} · ₱${amount.toLocaleString("en-PH", { minimumFractionDigits: 2 })}. ${historical ? "For funds already handed over. No new payout or Accounting entry is created." : "Approval alone does not mean funds were disbursed."}`}
       onClose={() => { if (!busy) setOpen(false); }}
     >
       <form action={confirm} className="form-grid">
@@ -62,6 +64,9 @@ export function ConfirmCashAdvanceRelease({
         <p className="cash-release-date-help" id="advance-release-date-help">
           Record the date funds were actually handed over, not the approval date. It cannot precede the advance date.
         </p>
+        {historical ? <label>How was the past release verified?
+          <input name="reason" maxLength={500} required placeholder="Receipt reference or owner confirmation" />
+        </label> : <>
         <label>Funds issued from
           <select name="release_method" value={method} onChange={(event) => setMethod(event.target.value)} required>
             <option value="Cash Drawer">Resort cash drawer</option>
@@ -72,13 +77,14 @@ export function ConfirmCashAdvanceRelease({
         <label>Voucher / transfer reference
           <input name="reference" maxLength={160} required={method !== "Cash Drawer"} placeholder={method === "Cash Drawer" ? "Optional cash voucher" : "Required transfer reference"} />
         </label>
+        </>}
         <label className="cash-release-attestation">
           <input type="checkbox" name="confirmed_received" required />
-          <span>I confirm the employee was actually given these funds. This will create a Staff Accounting review handoff, not post a journal automatically.</span>
+          <span>{historical ? "I confirm these funds were already given to the employee. Existing repayments will not change." : "I confirm the employee was actually given these funds. This will create a Staff Accounting review handoff, not post a journal automatically."}</span>
         </label>
         {error ? <p role="alert" className="danger-text">{error}</p> : null}
         <div className="badge-row">
-          <button type="submit" className="primary-button" disabled={busy}>{busy ? "Recording…" : "Confirm actual disbursement"}</button>
+          <button type="submit" className="primary-button" disabled={busy}>{busy ? "Recording…" : historical ? "Save past release" : "Confirm actual disbursement"}</button>
           <button type="button" className="button secondary" disabled={busy} onClick={() => setOpen(false)}>Cancel</button>
         </div>
       </form>
