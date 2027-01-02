@@ -173,13 +173,17 @@ def build_13th_month_payload(conn, run_id: int) -> dict[str, Any]:
         raise ValueError(f"13th month run {run_id} not found")
     emp = fetchone(conn, "SELECT employee_code, full_name, department, position FROM employees WHERE id=?", (run["employee_id"],))
     lines = fetchall(conn, "SELECT * FROM payroll_13th_month_lines WHERE run_id=? ORDER BY sort_order", (run_id,))
+    from core.integration_outbox import thirteenth_month_net_evidence
+
+    reported_net, _ = thirteenth_month_net_evidence(run)
+    actual_payment = run.get("status") == "Paid" and reported_net is not None and reported_net > 0
     payload = {
         "employee": emp,
         "run": run,
         "lines": lines,
         "journal_preview": [
-            {"debit_account": "13th Month Pay Expense", "credit_account": get_setting(conn, "payroll_cash_account", "Payroll Bank / Cash"), "amount": _money(run.get("net_13th_pay")), "memo": f"13th month pay {run.get('year')} - {emp.get('full_name') if emp else ''}"}
-        ],
+            {"debit_account": "13th Month Pay Expense", "credit_account": get_setting(conn, "payroll_cash_account", "Payroll Bank / Cash"), "amount": reported_net, "memo": f"13th month pay {run.get('year')} - {emp.get('full_name') if emp else ''}"}
+        ] if actual_payment else [],
     }
     event = _event("payroll.13th_month.paid", f"13th-month:{run_id}:{run.get('status')}", "13th Month", run_id, payload)
     event.update(payload)
@@ -290,6 +294,8 @@ def enqueue_payroll_run(conn, run_id: int, *, transactional: bool = False) -> in
 
 def enqueue_13th_month(conn, run_id: int) -> int:
     payload = build_13th_month_payload(conn, run_id)
+    if payload["payload"]["run"].get("status") != "Paid":
+        raise ValueError("Only an explicitly paid 13th-month run can create a payment event.")
     return enqueue_payload(conn, payload["event_type"], payload["external_id"], "13th Month", run_id, payload)
 
 
