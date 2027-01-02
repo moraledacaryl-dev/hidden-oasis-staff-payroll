@@ -56,6 +56,8 @@ class ShiftEvidencePreflightTests(unittest.TestCase):
         self.assertEqual(event["payload"]["qa"], summarize_checks(checks))
         evidence = [c for c in checks if c["category"] == "Attendance"
                     and "no approved leave" in c["issue"]]
+        if evidence:
+            self.assertIn("Scheduled workdays", evidence[0]["issue"])
         return evidence[0]["count"] if evidence else 0
 
     def test_one_linked_shift_does_not_cover_its_sibling(self):
