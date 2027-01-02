@@ -161,7 +161,10 @@ def get_catchups(run_id: int, employee_id: int, authorization: str | None = Head
     must_be_payroll_user(authorization, x_api_key)
     conn = get_conn(DB_PATH)
     try:
-        ensure_statutory_settlement_schema(conn)
+        # Startup owns the settlement schema. A read must never create or
+        # migrate financial tables, nor report unavailable evidence as zero.
+        if not fetchone(conn, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='statutory_employee_settlements'"):
+            raise HTTPException(status_code=503, detail="Benefit catch-up evidence is unavailable. Try again after service recovery.")
         run = fetchone(conn, "SELECT * FROM payroll_runs WHERE id=?", (run_id,))
         if not run or not fetchone(conn, "SELECT id FROM payroll_items WHERE payroll_run_id=? AND employee_id=?", (run_id, employee_id)):
             raise HTTPException(status_code=404, detail="Payroll employee item not found.")
