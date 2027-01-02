@@ -16,6 +16,9 @@ type MyPayrollItem = {
   payout_date: string;
   run_label: string;
   status: string;
+  revision_of_run_id?: number | null;
+  revision_treatment?: string | null;
+  superseded_by_run_id?: number | null;
   regular_hours?: number | null;
   approved_ot_hours?: number | null;
   night_diff_hours?: number | null;
@@ -28,6 +31,7 @@ type MyPayrollResponse = {
   ok: boolean;
   employee: { id: number; name: string; department: string } | null;
   items: MyPayrollItem[];
+  version_evidence_available?: boolean;
   message?: string;
 };
 
@@ -53,7 +57,7 @@ export default async function MyPortalPage() {
     return <Shell allowedRoles={["staff"]}><div /></Shell>;
   }
   const payroll = await loadMyPayroll();
-  const latest = payroll.items[0];
+  const latest = payroll.version_evidence_available ? payroll.items.find((item) => !item.superseded_by_run_id) : undefined;
 
   return (
     <Shell allowedRoles={["staff"]}>
@@ -81,17 +85,17 @@ export default async function MyPortalPage() {
           <a className="staff-quick-link" href="#my-hr-records"><FileCheck2 size={22} strokeWidth={1.7} aria-hidden="true" /><strong>HR records</strong><span>Records shared with you</span></a>
         </nav>
 
-        <MobileSection title="Pay summary" description={latest ? `Latest net pay ${peso(latest.net_pay)}` : "No approved payroll yet"}><section className="staff-summary">
+        <MobileSection title="Pay summary" description={latest ? `Latest payroll net ${peso(latest.net_pay)}` : payroll.items.length ? "Current version unavailable" : "No approved payroll yet"}><section className="staff-summary">
           <div className="staff-summary-card"><span>Employee</span><strong>{payroll.employee?.name || "Not linked"}</strong><small>{payroll.employee?.department || payroll.message || "Contact an administrator"}</small></div>
-          <div className="staff-summary-card"><span>Visible payslips</span><strong>{payroll.items.length}</strong><small>Approved or paid payroll only</small></div>
-          <div className="staff-summary-card"><span>Latest net pay</span><strong>{latest ? peso(latest.net_pay) : "—"}</strong><small>{latest ? `${latest.period_start} to ${latest.period_end}` : "No payroll yet"}</small></div>
+          <div className="staff-summary-card"><span>Visible payslips</span><strong>{payroll.items.length}</strong><small>Approved, paid and locked history</small></div>
+          <div className="staff-summary-card"><span>Latest payroll net</span><strong>{latest ? peso(latest.net_pay) : "—"}</strong><small>{latest ? `${latest.period_start} to ${latest.period_end}${latest.revision_treatment === "adjust_paid" ? " · revised total, not a second payment" : ""}` : payroll.items.length ? "Current version unavailable" : "No payroll yet"}</small></div>
           <div className="staff-summary-card"><span>Latest approved hours</span><strong>{latest ? `${numberText(latest.regular_hours)}h` : "—"}</strong><small>{latest && hasHours(latest.approved_ot_hours) ? `${numberText(latest.approved_ot_hours)} OT hours` : "Regular hours"}</small></div>
         </section></MobileSection>
 
         <StaffSelfServicePanel actorId={session.id} readOnly={Boolean(session.is_impersonating)} />
 
         <MobileSection title="My payslips" description={`${payroll.items.length} available · Approved employee copies`}><section className="staff-payslip-panel" id="my-payslips">
-          <header><div><h2>My payslips</h2><p>Only approved or paid payroll is available here.</p></div><StatusBadge label={`${payroll.items.length} visible`} tone="ok" /></header>
+          <header><div><h2>My payslips</h2><p>Approved, paid and locked payroll history. Superseded versions are historical; a paid adjustment is a revised total, not another full payment.</p></div><StatusBadge label={`${payroll.items.length} visible`} tone="ok" /></header>
           <div className="table-wrap">
             <table className="responsive-records staff-payslip-table">
               <thead><tr><th>Period</th><th>Payout</th><th>Status</th><th>Hours</th><th>Gross</th><th>Deductions</th><th>Net</th><th>Action</th></tr></thead>
@@ -100,7 +104,7 @@ export default async function MyPortalPage() {
                   <tr key={item.id}>
                     <td data-label="Period"><strong>{item.period_start} to {item.period_end}</strong><br /><span className="muted">{item.run_label || "Regular payroll"}</span></td>
                     <td data-label="Payout">{item.payout_date}</td>
-                    <td data-label="Status"><StatusBadge label={item.status} tone="ok" /></td>
+                    <td data-label="Status"><StatusBadge label={item.superseded_by_run_id ? "Superseded · history" : item.status} tone={item.superseded_by_run_id ? "warning" : "ok"} />{item.revision_treatment === "adjust_paid" ? <small className="muted"> Revised payroll total, not a second full payment.</small> : null}</td>
                     <td data-label="Hours"><strong>{numberText(item.regular_hours)} regular hrs</strong>{hasHours(item.approved_ot_hours) ? <><br /><span className="muted">{numberText(item.approved_ot_hours)} OT hrs</span></> : null}{hasHours(item.night_diff_hours) ? <><br /><span className="muted">{numberText(item.night_diff_hours)} ND hrs</span></> : null}</td>
                     <td data-label="Gross">{peso(item.gross_pay)}</td>
                     <td data-label="Deductions">{peso(item.total_deductions)}</td>
