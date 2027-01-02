@@ -321,5 +321,25 @@ class TrainingTests(unittest.TestCase):
         self.assertFalse(target.exists())
 
 
+class RepaymentReferenceTrainingTests(unittest.TestCase):
+    def test_public_training_reminders_distinguish_draft_deduction_and_paid_evidence(self):
+        from training.catalogue import BY_ID, public
+        dates = {"pay_start":"2026-12-15", "pay_end":"2026-12-30", "payout":"2026-12-31"}
+        draft = public(BY_ID["payroll-draft"], dates)
+        submit = public(BY_ID["payroll-submit"], dates)
+        paid = public(BY_ID["payroll-paid"], dates)
+        self.assertIn("proposed ₱100 cash-advance deduction in a draft is not money received", draft["reminder"])
+        self.assertIn("never add a separate cash receipt", submit["reminder"])
+        self.assertIn("after your trainer confirms the release and access", paid["reminder"])
+        self.assertIn("original paid payroll is reference evidence, not new cash received", paid["reminder"])
+        self.assertIn("stop and ask Accounting to review it", paid["reminder"])
+        self.assertIn("does not verify the newer connected handoff", paid["reminder"])
+        self.assertEqual(["owner", "payroll"], draft["paths"])
+        self.assertEqual(["owner", "payroll"], submit["paths"])
+        self.assertEqual(["owner"], paid["paths"])
+        self.assertNotIn("rule", paid)
+        self.assertEqual("paid", BY_ID["payroll-paid"]["rule"])
+
+
 if __name__ == "__main__":
     unittest.main()
