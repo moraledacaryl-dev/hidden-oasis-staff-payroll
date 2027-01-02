@@ -912,7 +912,7 @@ def create_accounting_queue_for_13th_month(conn: sqlite3.Connection, run_id: int
         return
     run = fetchone(conn, "SELECT * FROM payroll_13th_month_runs WHERE id=?", (run_id,))
     emp = fetchone(conn, "SELECT * FROM employees WHERE id=?", (run["employee_id"],)) if run else None
-    if not run or not emp:
+    if not run or not emp or run.get("status") != "Paid":
         return
     amount = money(run.get("net_13th_pay"))
     if amount <= 0:
@@ -1064,6 +1064,26 @@ def save_13th_month_run(
         + float(adjustment_amount or 0)
         - float(deductions or 0)
     )
+    existing = fetchone(
+        conn,
+        "SELECT * FROM payroll_13th_month_runs WHERE employee_id=? AND year=? AND period_label=?",
+        (employee_id, year, period_label),
+    )
+    # Once actual payment has been recorded, the original amount and date
+    # must remain stable. An adjustment needs separate reviewed evidence,
+    # not replacement of the payload under the original paid event ID.
+    if existing and existing.get("status") in ("Paid", "Locked"):
+        if any((
+            money(existing.get("basis_amount")) != money(basis_amount),
+            money(existing.get("adjustment_amount")) != money(adjustment_amount),
+            money(existing.get("deductions")) != money(deductions),
+            money(existing.get("net_13th_pay")) != net,
+            existing.get("release_date") != release_date,
+            status not in (existing["status"], "Locked"),
+        )):
+            raise ValueError("Finalized 13th-month payment cannot be replaced; reconcile a separate adjustment.")
+        if existing["status"] == status:
+            return int(existing["id"])
     now = now_iso()
     conn.execute(
         """
@@ -1123,9 +1143,8 @@ def save_13th_month_run(
         "INSERT INTO audit_logs(actor, action, table_name, record_id, details, created_at) VALUES(?,?,?,?,?,?)",
         (prepared_by, "Saved 13th month run", "payroll_13th_month_runs", run_id, f"{period_label} / {year}", now),
     )
-    if status in ("Approved", "Paid", "Locked"):
-        if status in ("Paid", "Locked"):
-            create_accounting_queue_for_13th_month(conn, int(run_id))
+    if status == "Paid":
+        create_accounting_queue_for_13th_month(conn, int(run_id))
         try:
             from core.integration_accounting import enqueue_13th_month
             enqueue_13th_month(conn, int(run_id))
