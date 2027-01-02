@@ -6,7 +6,8 @@ import sqlite3
 from pathlib import Path
 import tempfile
 import threading
-from contextlib import closing
+from contextlib import closing, contextmanager
+from uuid import uuid4
 import time
 import unittest
 from unittest.mock import patch
@@ -191,6 +192,69 @@ class PayrollPaidAtomicBoundaryTests(unittest.TestCase):
         self.assert_held()
         self.assertEqual(self.pay().status_code,200)
         self.assertEqual(self.count('integration_outbox',"WHERE event_type='payroll.run.paid'"),1)
+
+    def test_session_read_contention_before_payment_is_controlled_and_fails_closed(self):
+        # Account-security middleware validates the signed session before
+        # mark-paid's own transaction begins. A busy database must never
+        # bypass that validation or present an ambiguous payment failure.
+        with patch("api.main.db_conn", side_effect=sqlite3.OperationalError("database is locked")), patch(
+            "api.payroll_mark_paid.get_conn"
+        ) as payment_connection:
+            response = self.pay()
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn("Refresh the original run", response.json()["detail"])
+        payment_connection.assert_not_called()
+        self.assert_held()
+        self.assertEqual(self.pay().status_code, 200)
+        self.assertEqual(self.count('integration_outbox', "WHERE event_type='payroll.run.paid'"), 1)
+
+    def _session_schema_contention_response(self, *, initialize_reader):
+        uri = f"file:{uuid4().hex}?mode=memory&cache=shared"
+        with closing(sqlite3.connect(uri, uri=True)) as holder:
+            holder.execute("CREATE TABLE fictional_session_lock(id INTEGER)")
+            holder.commit()
+            holder.execute("BEGIN EXCLUSIVE")
+
+            @contextmanager
+            def blocked_session_read(*args, **kwargs):
+                with closing(sqlite3.connect(uri, uri=True)) as reader:
+                    reader.row_factory = sqlite3.Row
+                    # Production db_conn makes this exact PRAGMA before
+                    # yielding. A schema lock can fail before session lookup.
+                    if initialize_reader:
+                        reader.execute("PRAGMA foreign_keys = ON")
+                    yield reader
+
+            with patch("api.main.db_conn", side_effect=blocked_session_read), patch(
+                "api.payroll_mark_paid.get_conn"
+            ) as payment_connection:
+                response = self.pay()
+            payment_connection.assert_not_called()
+            holder.rollback()
+        self.assert_held()
+        return response
+
+    def test_real_sqlite_schema_contention_during_session_connection_setup_is_conflict(self):
+        response = self._session_schema_contention_response(initialize_reader=True)
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn("Refresh the original run", response.json()["detail"])
+
+    def test_real_session_verification_contention_remains_unavailable(self):
+        # If the connection was already open, session revocation verification
+        # translates its own SQLite failure to 503. Keep that fail-closed
+        # HTTPException distinct from raw connection initialization errors.
+        response = self._session_schema_contention_response(initialize_reader=False)
+        self.assertEqual(response.status_code, 503, response.text)
+        self.assertEqual(response.json()["detail"], "Session verification unavailable.")
+
+    def test_session_read_unexpected_error_is_not_a_payment_conflict(self):
+        with patch("api.main.db_conn", side_effect=sqlite3.OperationalError("no such table: app_users")), patch(
+            "api.payroll_mark_paid.get_conn"
+        ) as payment_connection:
+            response = self.pay()
+        self.assertEqual(response.status_code, 500, response.text)
+        payment_connection.assert_not_called()
+        self.assert_held()
 
     def test_connection_initialization_busy_is_controlled(self):
         with patch('api.payroll_mark_paid.get_conn',side_effect=sqlite3.OperationalError('database is locked')):

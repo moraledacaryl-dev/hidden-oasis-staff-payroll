@@ -146,19 +146,32 @@ def mark_payslip_distributed(run_id: int, employee_id: int, payload: Distributio
     conn = get_conn(DB_PATH)
     try:
         ensure_distribution_schema(conn)
-        get_visible_run(conn, run_id)
+        # Align the write with the active-version-only distribution screen.
+        # Serialize the version check and first distribution record against
+        # concurrent payroll corrections or duplicate browser submissions.
+        conn.execute("BEGIN IMMEDIATE")
+        run = get_visible_run(conn, run_id)
+        if run.get("superseded_by_run_id"):
+            raise HTTPException(status_code=409, detail="A newer payroll version exists. Open the current payslips before distributing.")
         if not fetchone(conn, "SELECT id FROM payroll_items WHERE payroll_run_id=? AND employee_id=?", (run_id, employee_id)):
             raise HTTPException(status_code=404, detail="Payslip item not found.")
-        conn.execute(
+        result = conn.execute(
             """
             INSERT INTO payslip_distribution_logs(payroll_run_id, employee_id, distributed_by, distributed_role, distributed_at, method, notes)
             VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?)
-            ON CONFLICT(payroll_run_id, employee_id)
-            DO UPDATE SET distributed_by=excluded.distributed_by, distributed_role=excluded.distributed_role, distributed_at=CURRENT_TIMESTAMP, method=excluded.method, notes=excluded.notes
+            ON CONFLICT(payroll_run_id, employee_id) DO NOTHING
             """,
             (run_id, employee_id, user.get("display_name"), user.get("role_key"), payload.method, payload.notes),
         )
+        already_recorded = result.rowcount == 0
         conn.commit()
-        return {"ok": True, "message": "Payslip marked as distributed."}
+        return {
+            "ok": True,
+            "already_recorded": already_recorded,
+            "message": "Payslip distribution was already recorded." if already_recorded else "Payslip marked as distributed.",
+        }
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
