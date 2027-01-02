@@ -52,6 +52,56 @@ class AccountingOutboxAdapterTests(unittest.TestCase):
             "hidden_oasis_staff_payroll:payroll.run.approved:42:v1:1",
         )
 
+    def test_approval_links_staff_payout_date_and_exact_net(self):
+        result = canonical_accounting_payload(
+            "payroll.run.approved",
+            _envelope("payroll.run.approved", {
+                "totals": {"net_pay": 874.75, "gross_pay": 1000},
+                "run": {"id": 42, "payout_date": "2026-09-01"},
+            }),
+        )
+        self.assertEqual(result["financial_effect"], "payable")
+        self.assertEqual(result["amount"], 874.75)
+        self.assertEqual(result["proposed_links"]["due_date"], "2026-09-01")
+
+    def test_zero_net_approval_and_payment_are_reference_only_not_gross(self):
+        for event_type in ("payroll.run.approved", "payroll.run.paid"):
+            with self.subTest(event_type=event_type):
+                envelope = _envelope(event_type, {
+                    "totals": {"net_pay": 0, "gross_pay": 1000},
+                    "run": {"id": 42, "payout_date": "2026-09-01"},
+                    "amount": 900,
+                })
+                result = canonical_accounting_payload(event_type, envelope)
+                self.assertEqual(result["financial_effect"], "reference_only")
+                self.assertEqual(result["amount"], 0)
+                self.assertEqual(result["proposed_links"]["net_pay_evidence"], "reported")
+                self.assertEqual(result["proposed_links"]["reported_net_pay"], 0)
+                self.assertEqual(result["proposed_links"]["target_type"], "staff_payroll_run")
+                self.assertEqual(result["proposed_links"]["target_id"], "42")
+                self.assertFalse(result["proposed_links"]["requires_manual_reconciliation"])
+                self.assertIsNone(result["proposed_account_id"])
+                self.assertEqual(result["payload"], envelope)
+                self.assertEqual(result, canonical_accounting_payload(event_type, envelope))
+
+    def test_missing_invalid_or_conflicting_net_is_not_a_guessed_payable(self):
+        inputs = (
+            ({"totals": {"gross_pay": 1000}}, "not_reported"),
+            ({"totals": {"net_pay": None, "gross_pay": 1000}}, "not_reported"),
+            ({"totals": {"net_pay": "unknown"}}, "invalid"),
+            ({"totals": {"net_pay": -1}}, "invalid"),
+            ({"totals": {"net_pay": 700}, "run": {"net_pay": 800}}, "conflicting"),
+        )
+        for body, evidence in inputs:
+            with self.subTest(body=body):
+                result = canonical_accounting_payload("payroll.run.approved", _envelope("payroll.run.approved", body))
+                self.assertEqual(result["financial_effect"], "reference_only")
+                self.assertEqual(result["amount"], 0)
+                self.assertEqual(result["proposed_links"]["net_pay_evidence"], evidence)
+                self.assertIsNone(result["proposed_links"]["reported_net_pay"])
+                self.assertTrue(result["proposed_links"]["requires_manual_reconciliation"])
+                self.assertEqual(result["proposed_links"]["target_id"], "42")
+
     def test_paid_payroll_becomes_cash_out_for_daily_reconciliation(self):
         result = canonical_accounting_payload(
             "payroll.run.paid",
