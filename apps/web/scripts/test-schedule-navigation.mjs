@@ -292,3 +292,45 @@ test("a failed action is visible on just its own request with the mobile form cl
   }
   await app.close();
 });
+
+// The weekly page consumes this exact projection; verify source identity and
+// newest-record semantics without browser/router stubs or fabricated punches.
+test("weekly attendance projection preserves exact identity and newest actual", () => {
+  const source = readFileSync(path.join(root, "lib/schedule-actuals.ts"), "utf8");
+  const output = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const compiled = { exports: {} };
+  vm.runInNewContext(`(function(module,exports){${output}\n})`)(compiled, compiled.exports);
+  const { enrichScheduleActuals } = compiled.exports;
+  assert.match(readFileSync(path.join(root, "app/schedule/page.tsx"), "utf8"),
+    /enrichScheduleActuals\(dedupedWeekItems, actuals\)/);
+  const makeShift = (id, employee_id = 1, shift_date = "2030-08-20", source = "planned") => ({
+    id, employee_id, shift_date, source, start_time: "06:00", end_time: "10:00",
+  });
+  const row = (id, scheduled_shift_id, employee_id = 1, work_date = "2030-08-20", extra = {}) => ({
+    id, scheduled_shift_id, employee_id, work_date, actual_in: "06:00",
+    actual_out: "10:00", attendance_status: "Approved", ...extra,
+  });
+  const [newest, sibling, wrongEmployee, wrongDate, onlyImported, singleLegacy, ambiguousLegacy1, ambiguousLegacy2] =
+    enrichScheduleActuals([
+      makeShift(11), makeShift(12), makeShift(21, 2), makeShift(31, 3),
+      makeShift(41, 4, "2030-08-20", "imported"), makeShift(51, 5),
+      makeShift(61, 6), makeShift(62, 6),
+    ], [
+      row(105, 11, 1, "2030-08-20", { actual_in: "07:10" }),
+      row(100, 11), row(106, 11, 9), row(107, 11, 1, "2030-08-21"),
+      row(201, 21, 1), row(301, 31, 3, "2030-08-21"),
+      row(401, 41, 4, "2030-08-20", { attendance_status: "Rejected" }),
+      row(501, null, 5), row(601, null, 6),
+    ]);
+  assert.equal(newest.actual_in, "07:10");
+  assert.equal(sibling.actual_in, undefined);
+  assert.equal(wrongEmployee.actual_in, undefined);
+  assert.equal(wrongDate.actual_in, undefined);
+  assert.equal(onlyImported.actual_in, undefined);
+  assert.equal(onlyImported.actual_status, undefined);
+  assert.equal(singleLegacy.actual_in, "06:00");
+  assert.equal(ambiguousLegacy1.actual_in, undefined);
+  assert.equal(ambiguousLegacy2.actual_in, undefined);
+});
