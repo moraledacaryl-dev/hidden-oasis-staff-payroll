@@ -1,4 +1,7 @@
 import unittest
+from unittest.mock import patch
+
+from core.integration_accounting import build_cash_advance_repayment_payload
 
 from core.integration_outbox import (
     ACCOUNTING_EMPLOYEE_ENDPOINT,
@@ -309,6 +312,43 @@ class AccountingOutboxAdapterTests(unittest.TestCase):
                 self.assertEqual(result["financial_effect"], "cash_in")
                 self.assertEqual(result["amount"], 500)
                 self.assertEqual(result["proposed_links"]["payment_method"], payment_method)
+
+    def test_repayment_sender_preview_matches_accounting_classification(self):
+        for evidence, kind in (
+            ({"source": "Payroll", "method": "Cash", "payroll_run_id": 9}, "conflict"),
+            ({"source": "Manual", "method": "salary deduction"}, "conflict"),
+            ({"method": "Bank Transfer", "payroll_run_id": 9}, "conflict"),
+            ({"source": "Payroll", "method": "Payroll deduction", "payroll_run_id": 9}, "payroll"),
+            ({"source": "Manual", "method": "GCash"}, "receipt"),
+            ({"source": "Manual", "method": "Unverified"}, "unknown"),
+        ):
+            with self.subTest(evidence=evidence):
+                repayment = {"id": 42, "cash_advance_id": 4, "amount": 500.25, **evidence}
+                advance = {"id": 4, "employee_id": 2}
+                employee = {"employee_code": "SYN", "full_name": "Synthetic"}
+                with patch("core.integration_accounting.fetchone", side_effect=[repayment, advance, employee]), patch(
+                    "core.integration_accounting.get_setting", side_effect=lambda conn, key, default: default
+                ):
+                    event = build_cash_advance_repayment_payload(None, 42)
+                adapted = canonical_accounting_payload(event["event_type"], event)
+                self.assertEqual(event["external_id"], "cash-advance-repayment:42")
+                self.assertEqual(adapted["source_entity_id"], "42")
+                self.assertEqual(adapted["idempotency_key"], "hidden_oasis_staff_payroll:cash-advance-repayment:42:1")
+                self.assertEqual(adapted["payload"], event)
+                self.assertEqual(adapted, canonical_accounting_payload(event["event_type"], event))
+                self.assertEqual(adapted["amount"], 500.25)
+                self.assertEqual(adapted["proposed_links"]["target_type"], "staff_cash_advance_repayment")
+                self.assertEqual(adapted["proposed_links"]["target_id"], "42")
+                self.assertEqual(adapted["proposed_links"]["cash_advance_id"], "4")
+                self.assertEqual(adapted["financial_effect"], "cash_in" if kind == "receipt" else "reference_only")
+                self.assertEqual(bool(event["journal_preview"]), kind == "payroll")
+                if kind == "payroll":
+                    self.assertEqual(event["journal_preview"][0]["amount"], 500.25)
+                    self.assertEqual(adapted["proposed_links"]["settlement_source"], "payroll_deduction_non_cash")
+                if kind == "conflict":
+                    self.assertIn("Conflicting", event["receiver_instruction"])
+                    self.assertTrue(adapted["proposed_links"]["requires_manual_reconciliation"])
+                    self.assertNotIn("settlement_source", adapted["proposed_links"])
 
     def test_13th_month_payment_is_cash_out(self):
         result = canonical_accounting_payload(
