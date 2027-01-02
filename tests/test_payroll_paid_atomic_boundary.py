@@ -80,8 +80,8 @@ class PayrollPaidAtomicBoundaryTests(unittest.TestCase):
                     'role':'owner',
                 })}
 
-    def pay(self, run=None, user=None):
-        with closing(TestClient(self.app, raise_server_exceptions=False)) as client:
+    def pay(self, run=None, user=None, *, surface_server_exceptions=False):
+        with closing(TestClient(self.app, raise_server_exceptions=surface_server_exceptions)) as client:
             return client.post(f'/api/v1/payroll/runs/{run or self.run}/mark-paid',
                 headers=self.headers(user), json={'confirmation':'MARK PAID','reference':'fixture-payment'})
 
@@ -171,7 +171,9 @@ class PayrollPaidAtomicBoundaryTests(unittest.TestCase):
         barrier=threading.Barrier(2)
         def parallel(_):
             barrier.wait(timeout=10)
-            return self.pay().status_code
+            # Preserve exact status assertions, but expose an unexpected server
+            # exception and traceback rather than an opaque HTTP 500.
+            return self.pay(surface_server_exceptions=True).status_code
         with ThreadPoolExecutor(max_workers=2) as pool:
             results=list(pool.map(parallel,(1,2)))
         self.assertEqual(sorted(results),[200,409],results)
