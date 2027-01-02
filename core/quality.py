@@ -321,7 +321,7 @@ def build_payroll_preflight_checks(conn: sqlite3.Connection, period_start: str, 
         if not covered and not leave:
             missing_logs += 1
     if missing_logs:
-        add("Warning", "Attendance", "Scheduled shifts have no matching time log and no approved leave.", missing_logs, "Verify or link the missing shift evidence; an unlinked day log cannot cover multiple shifts.")
+        add("Warning", "Attendance", "Scheduled workdays have shifts with no matching time log and no approved leave.", missing_logs, "Verify or link the missing shift evidence; an unlinked day log cannot cover multiple shifts.")
 
     missing_out = fetchone(conn, "SELECT COUNT(*) AS c FROM time_logs WHERE work_date BETWEEN ? AND ? AND is_absent=0 AND NULLIF(TRIM(COALESCE(actual_in,'')), '') IS NOT NULL AND NULLIF(TRIM(COALESCE(actual_out,'')), '') IS NULL", (period_start, period_end))["c"]
     if missing_out:
