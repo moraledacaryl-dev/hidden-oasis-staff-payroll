@@ -329,6 +329,44 @@ def _payroll_net_evidence(totals: dict[str, Any], run: dict[str, Any], body: dic
     return float(amounts[0]), "reported"
 
 
+def repayment_settlement_evidence(repayment: dict[str, Any], body: dict[str, Any]) -> tuple[Any, bool, bool, bool]:
+    """Shared classification used by Staff preview and Accounting intake."""
+    # Payroll deductions do not bring additional cash into the business.
+    # Manual receipts must have a documented receiving method: otherwise
+    # a guessed cash-in could inflate cash or land in the wrong account.
+    raw_method = (
+        repayment.get("payment_method")
+        or repayment.get("method")
+        or body.get("payment_method")
+    )
+    normalized_method = "_".join(
+        str(raw_method or "").strip().lower().replace("-", " ").replace("_", " ").split()
+    )
+    source = str(repayment.get("source") or "").strip().lower()
+    method_is_payroll = normalized_method in {"payroll_deduction", "salary_deduction"}
+    method_is_receipt = normalized_method in {
+        "cash", "gcash", "bank", "bank_transfer", "bank_deposit",
+        "cheque", "check", "maya",
+    }
+    run_linked_as_payroll = repayment.get("payroll_run_id") is not None and source != "manual"
+    # Legacy source, method, and payroll-run links can disagree. Do not
+    # select either a cash receipt or an accepted payroll deduction when
+    # their evidence conflicts. Accounting must reconcile these manually.
+    settlement_conflict = (
+        (source == "manual" and method_is_payroll)
+        or (source == "payroll" and method_is_receipt)
+        or (run_linked_as_payroll and method_is_receipt)
+    )
+    payroll_deduction = (
+        not settlement_conflict
+        and (method_is_payroll or source == "payroll" or run_linked_as_payroll)
+    )
+    documented_receipt = (
+        not settlement_conflict and not payroll_deduction and method_is_receipt
+    )
+    return raw_method, settlement_conflict, payroll_deduction, documented_receipt
+
+
 def canonical_accounting_payload(event_type: str, envelope: dict[str, Any]) -> dict[str, Any]:
     """Translate Staff's durable event envelope to Accounting's review contract."""
     if event_type not in ACCOUNTING_FINANCIAL_EVENTS:
@@ -413,39 +451,7 @@ def canonical_accounting_payload(event_type: str, envelope: dict[str, Any]) -> d
         }
     elif event_type == "cash_advance.repaid":
         amount = _first_positive(repayment.get("amount"), body.get("amount"))
-        # Payroll deductions do not bring additional cash into the business.
-        # Manual receipts must have a documented receiving method: otherwise
-        # a guessed cash-in could inflate cash or land in the wrong account.
-        raw_method = (
-            repayment.get("payment_method")
-            or repayment.get("method")
-            or body.get("payment_method")
-        )
-        normalized_method = "_".join(
-            str(raw_method or "").strip().lower().replace("-", " ").replace("_", " ").split()
-        )
-        source = str(repayment.get("source") or "").strip().lower()
-        method_is_payroll = normalized_method in {"payroll_deduction", "salary_deduction"}
-        method_is_receipt = normalized_method in {
-            "cash", "gcash", "bank", "bank_transfer", "bank_deposit",
-            "cheque", "check", "maya",
-        }
-        run_linked_as_payroll = repayment.get("payroll_run_id") is not None and source != "manual"
-        # Legacy source, method, and payroll-run links can disagree. Do not
-        # select either a cash receipt or an accepted payroll deduction when
-        # their evidence conflicts. Accounting must reconcile these manually.
-        settlement_conflict = (
-            (source == "manual" and method_is_payroll)
-            or (source == "payroll" and method_is_receipt)
-            or (run_linked_as_payroll and method_is_receipt)
-        )
-        payroll_deduction = (
-            not settlement_conflict
-            and (method_is_payroll or source == "payroll" or run_linked_as_payroll)
-        )
-        documented_receipt = (
-            not settlement_conflict and not payroll_deduction and method_is_receipt
-        )
+        raw_method, settlement_conflict, payroll_deduction, documented_receipt = repayment_settlement_evidence(repayment, body)
         financial_effect = "cash_in" if documented_receipt else "reference_only"
         links = {
             "category": "Employee Cash Advance",
@@ -457,6 +463,18 @@ def canonical_accounting_payload(event_type: str, envelope: dict[str, Any]) -> d
             ),
             "counterparty_name": repayment.get("employee_name") or body.get("employee_name"),
         }
+        # Reference-only review requires a real source identity, not a
+        # guessed financial account or a generated target. Preserve the
+        # repayment record identity and the original advance when available.
+        repayment_identity = repayment.get("id") or envelope.get("source_record_id")
+        if repayment_identity is not None:
+            links["target_type"] = "staff_cash_advance_repayment"
+            links["target_id"] = str(repayment_identity)
+        advance_identity = repayment.get("cash_advance_id") or cash_advance.get("id")
+        if advance_identity is not None:
+            links["cash_advance_id"] = str(advance_identity)
+        if financial_effect == "reference_only":
+            proposed_account_id = None
         if settlement_conflict:
             links["requires_manual_reconciliation"] = True
             links["requires_manual_payment_method_verification"] = True
