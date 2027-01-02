@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from typing import Any
 
 from core.active_employee_status import is_active_employee_status
@@ -59,63 +61,49 @@ def build_operations_snapshot_payload(conn) -> dict[str, Any]:
         JOIN employees e ON e.id=tl.employee_id
         """,
     )
-    cash_advance_pending = fetchall(
+    # These are totals, not preview lists. Count at the source so queue
+    # size cannot be silently capped by an unrelated pagination limit,
+    # and no names, advance amounts or private memo subjects are loaded.
+    queue_counts = fetchone(
         conn,
         """
-        SELECT ca.id, ca.request_date, ca.amount, ca.status, ca.release_method,
-               e.employee_code, e.full_name, e.department
-        FROM cash_advances ca
-        JOIN employees e ON e.id=ca.employee_id
-        WHERE ca.status IN ('Requested','Pending','Approved')
-        ORDER BY ca.request_date DESC
-        LIMIT 50
+        SELECT
+            (SELECT COUNT(*) FROM cash_advances ca
+             JOIN employees e ON e.id=ca.employee_id
+             WHERE ca.status IN ('Requested','Pending','Approved')) AS cash_advance_pending,
+            (SELECT COUNT(*) FROM payroll_runs
+             WHERE status IN ('Draft','For Owner Review','Reviewed','Approved')) AS payroll_ready,
+            (SELECT COUNT(*) FROM payroll_runs
+             WHERE status IN ('Draft','For Owner Review','Reviewed','Approved')
+               AND COALESCE(validation_summary,'') NOT IN ('','{}','[]','OK','Passed')) AS payroll_warnings,
+            (SELECT COUNT(*) FROM employees
+             WHERE status IN ('Active','Probationary','Regular')) AS annual_due,
+            (SELECT COUNT(*) FROM memos
+             WHERE status NOT IN ('Acknowledged','Closed','Archived')) AS memo_pending
         """,
     )
-    payroll_ready = fetchall(
-        conn,
-        """
-        SELECT id, period_start, period_end, run_label, status, payout_date,
-               validation_summary
-        FROM payroll_runs
-        WHERE status IN ('Draft','For Owner Review','Reviewed','Approved')
-        ORDER BY id DESC
-        LIMIT 20
-        """,
-    )
-    annual_due = fetchall(
-        conn,
-        """
-        SELECT id, employee_code, full_name, department, position, status, start_date
-        FROM employees
-        WHERE status IN ('Active','Probationary','Regular')
-        ORDER BY full_name
-        LIMIT 100
-        """,
-    )
-    memo_pending = fetchall(
-        conn,
-        """
-        SELECT m.id, m.subject, m.memo_type, m.status, m.memo_date, m.employee_id
-        FROM memos m
-        WHERE m.status NOT IN ('Acknowledged','Closed','Archived')
-        ORDER BY m.created_at DESC
-        LIMIT 50
-        """,
-    )
-    payroll_warnings = 0
-    for run in payroll_ready:
-        summary = run.get("validation_summary") or ""
-        payroll_warnings += 1 if summary and summary not in {"{}", "[]", "OK", "Passed"} else 0
+    business_date = datetime.now(ZoneInfo("Asia/Manila")).date().isoformat()
     counts = {
-        "staff_on_duty_today": fetchone(conn, "SELECT COUNT(DISTINCT employee_id) AS c FROM time_logs WHERE work_date=date('now') AND COALESCE(is_absent,0)=0")["c"],
+        "staff_on_duty_today": fetchone(
+            conn,
+            """
+            SELECT COUNT(DISTINCT employee_id) AS c
+            FROM time_logs
+            WHERE date(work_date)=date(?) AND COALESCE(is_absent,0)=0
+              AND COALESCE(attendance_status,'')!='Rejected'
+              AND (NULLIF(TRIM(COALESCE(actual_in,'')),'') IS NOT NULL
+                   OR NULLIF(TRIM(COALESCE(actual_out,'')),'') IS NOT NULL)
+            """,
+            (business_date,),
+        )["c"],
         "attendance_exceptions": exceptions["attendance_exceptions"],
         "ot_pending": exceptions["ot_pending"],
         "leave_pending": exceptions["leave_pending"],
-        "cash_advance_pending": len(cash_advance_pending),
-        "payroll_qa_warnings": payroll_warnings,
-        "payroll_ready_for_owner_review": len(payroll_ready),
-        "annual_reviews_due": len(annual_due),
-        "memo_acknowledgments_pending": len(memo_pending),
+        "cash_advance_pending": queue_counts["cash_advance_pending"],
+        "payroll_qa_warnings": queue_counts["payroll_warnings"],
+        "payroll_ready_for_owner_review": queue_counts["payroll_ready"],
+        "annual_reviews_due": queue_counts["annual_due"],
+        "memo_acknowledgments_pending": queue_counts["memo_pending"],
     }
     payload = {
         "receiver_app": OPERATIONS_APP,
@@ -127,7 +115,7 @@ def build_operations_snapshot_payload(conn) -> dict[str, Any]:
             "Route final decisions back to Staff/Payroll using the source record IDs; Operations must not compute payroll.",
         ],
     }
-    return _event("staff.operations.snapshot", f"ops-snapshot:{now_iso()[:10]}", "Operations Snapshot", now_iso()[:10], payload)
+    return _event("staff.operations.snapshot", f"ops-snapshot:{business_date}", "Operations Snapshot", business_date, payload)
 
 
 def build_payroll_ready_payload(conn, run_id: int) -> dict[str, Any]:
